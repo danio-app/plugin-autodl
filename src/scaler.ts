@@ -1,5 +1,5 @@
 /**
- * Thin reconciler orchestrator wiring state, snapshot, planner, safety, executor, and view.
+ * Thin reconciler orchestrator wiring state, snapshot, planner, safety, the exec-* layers, and view.
  * Re-exports public helpers and types for backwards compatibility with existing callers and tests.
  */
 
@@ -7,21 +7,18 @@ import type { ActionResult, JobDetail, PluginContext, StatusView } from '@danio-
 import type { AutoDLBalance, AutoDLClientLike, GpuStockEntry } from './autodl.ts'
 import { isBalanceLow, type AutoDLSettings, type ParsedConfig } from './config.ts'
 import {
-  executeAutoBlacklistUnhealthy,
-  executeBlacklistContainer,
   executeCleanupOfflineDevices,
   executeDrainAll,
-  executeElastic,
   executeLaunch,
-  executePro,
   executePruneMissing,
   executeReleaseInstance,
   executeStopInstance,
   executeTailIdleShutdown,
   executeUnlockPending,
-  releaseStoppedProIfOptedIn,
-  restorePluginPausedDevices,
-} from './executor.ts'
+} from './exec-actions.ts'
+import { restorePluginPausedDevices } from './exec-common.ts'
+import { executeAutoBlacklistUnhealthy, executeBlacklistContainer, executeElastic } from './exec-elastic.ts'
+import { executePro, releaseStoppedProIfOptedIn } from './exec-pro.ts'
 import { computeDesired } from './planner.ts'
 import {
   fetchCloudInventory,
