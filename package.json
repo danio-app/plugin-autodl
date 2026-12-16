@@ -1,0 +1,290 @@
+{
+  "name": "@danio-app/plugin-autodl",
+  "version": "0.6.11",
+  "description": "danio plugin for AutoDL GPU bursting driven by danio device tokens",
+  "homepage": "https://github.com/danio-app/plugin-autodl#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/danio-app/plugin-autodl.git"
+  },
+  "bugs": {
+    "url": "https://github.com/danio-app/plugin-autodl/issues"
+  },
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "danio",
+    "danio-plugin",
+    "autodl",
+    "blender",
+    "render-farm"
+  ],
+  "type": "module",
+  "main": "src/index.ts",
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "engines": {
+    "danio": ">=1"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@danio-app/plugin": "^1.0.2",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  },
+  "danio": {
+    "name": "AutoDL",
+    "summary": {
+      "zh": "复用 danio 多台设备令牌，查看 AutoDL 余额与实例状态，支持按队列自动扩缩或手动按需开不同显卡",
+      "en": "Monitor AutoDL balance and instances, autoscale on queue demand, or launch specific GPUs on demand"
+    },
+    "permissions": [
+      "workspace.view",
+      "output.download",
+      "device.manage"
+    ],
+    "settings": {
+      "type": "object",
+      "required": [
+        "autodlToken"
+      ],
+      "properties": {
+        "autodlToken": {
+          "type": "string",
+          "group": "连接与令牌",
+          "title": "AutoDL 开发者 Token",
+          "description": "AutoDL 控制台「账号 → 设置 → 开发者 Token」（直接粘原值，无需 Bearer 前缀）",
+          "secret": true
+        },
+        "danioToken": {
+          "type": "string",
+          "group": "连接与令牌",
+          "title": "danio 设备令牌名称或 ID",
+          "description": "留空自动选用或新建名为 autodl 的多台令牌（自动配置 /root/autodl-tmp 与 /root/autodl-fs）"
+        },
+        "exposeWeb6006": {
+          "type": "boolean",
+          "group": "连接与令牌",
+          "title": "开放 6006 网页访问",
+          "description": "容器自动在 AutoDL 6006 端口开放 danio 网页，所有容器共用一把 32 位统一密钥（概览页可复制）",
+          "default": true
+        },
+        "autoTokenAccess": {
+          "type": "string",
+          "group": "连接与令牌",
+          "advanced": true,
+          "title": "自动创建设备令牌权限",
+          "description": "留空自动新建 autodl 令牌时授予的权限；选「可查看」后可在 6006 网页查看工作区队列",
+          "default": "viewer",
+          "oneOf": [
+            { "const": "viewer", "title": "可查看 + 渲染（推荐，适配 6006 网页）" },
+            { "const": "none", "title": "仅渲染（最小权限）" }
+          ]
+        },
+        "workerWebToken": {
+          "type": "string",
+          "group": "连接与令牌",
+          "advanced": true,
+          "title": "自定义 6006 登录密钥（至少 32 位，选填）",
+          "description": "留空自动生成一把统一 32 位密钥并保存；填写后会覆盖自动生成的密钥",
+          "secret": true
+        },
+        "sharedCacheGb": {
+          "type": "integer",
+          "group": "连接与令牌",
+          "advanced": true,
+          "title": "FS 共享缓存上限（GB，0=不限）",
+          "description": "限制 /root/autodl-fs/danio-shared 占用，超限时由运行中的设备按最久未使用自动清理到 90%（如 100 表示 100GB）",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "backend": {
+          "type": "string",
+          "group": "开机与扩缩策略",
+          "title": "开机方式",
+          "description": "Pro 支持全网自动挑区、按固定价逐台开关；弹性部署支持企业批量扩缩、多显卡回退与限价",
+          "default": "pro",
+          "oneOf": [
+            { "const": "pro", "title": "容器实例 Pro" },
+            { "const": "elastic", "title": "弹性部署（企业）" }
+          ]
+        },
+        "autoScale": {
+          "type": "boolean",
+          "group": "开机与扩缩策略",
+          "title": "自动按队列扩缩",
+          "description": "开启：有任务自动开机、空闲满设定时长自动排空两侧实例；关闭：按下方固定目标维持自动池（填 0 则自动池排空关机，手动临时开机不受影响）",
+          "default": true
+        },
+        "gpuPreset": {
+          "type": "string",
+          "group": "开机与扩缩策略",
+          "title": "默认 GPU 型号",
+          "description": "自动/手动扩缩默认开的显卡；想临时混开其他卡可在概览页点「开机…」",
+          "default": "PRO 6000 (96G)",
+          "oneOf": [
+            { "const": "PRO 6000 (96G)", "title": "RTX PRO 6000 · 96G" },
+            { "const": "RTX 5090 (32G)", "title": "RTX 5090 · 32G" },
+            { "const": "RTX 4090 (48G)", "title": "RTX 4090 (vGPU-48GB) · 48G" },
+            { "const": "RTX 4090D", "title": "RTX 4090D · 24G" },
+            { "const": "RTX 4090", "title": "RTX 4090 · 24G" },
+            { "const": "RTX 4080S (32G)", "title": "RTX 4080S (vGPU-32GB) · 32G" },
+            { "const": "RTX 3090 (48G)", "title": "RTX 3090 (vGPU-48GB) · 48G" },
+            { "const": "H800 (80G)", "title": "H800 · 80G" }
+          ]
+        },
+        "proDataCenter": {
+          "type": "string",
+          "group": "开机与扩缩策略",
+          "title": "地区",
+          "description": "固定单区可命中同区 /root/autodl-fs 共享缓存；选自动由 Pro 全网挑有卡地区",
+          "default": "beijingDC2",
+          "when": { "backend": "pro" },
+          "oneOf": [
+            { "const": "beijingDC2", "title": "北京B区（beijingDC2）" },
+            { "const": "westDC3", "title": "西北B区（westDC3）" },
+            { "const": "westDC2", "title": "西北A区（westDC2）" },
+            { "const": "auto", "title": "自动挑有卡地区" },
+            { "const": "beijingDC1", "title": "北京A区（beijingDC1）" },
+            { "const": "beijingDC4", "title": "北京D区（beijingDC4）" },
+            { "const": "neimengDC1", "title": "内蒙A区（neimengDC1）" },
+            { "const": "neimengDC3", "title": "内蒙C区（neimengDC3）" },
+            { "const": "foshanDC1", "title": "佛山A区（foshanDC1）" },
+            { "const": "chongqingDC1", "title": "重庆A区（chongqingDC1）" },
+            { "const": "yangzhouDC1", "title": "扬州A区（yangzhouDC1）" }
+          ]
+        },
+        "elasticDataCenter": {
+          "type": "string",
+          "group": "开机与扩缩策略",
+          "title": "地区",
+          "description": "弹性部署必须指定具体机房；固定单区可命中 /root/autodl-fs 共享缓存",
+          "default": "beijingDC2",
+          "when": { "backend": "elastic" },
+          "oneOf": [
+            { "const": "beijingDC2", "title": "北京B区（beijingDC2）" },
+            { "const": "westDC3", "title": "西北B区（westDC3）" },
+            { "const": "westDC2", "title": "西北A区（westDC2）" },
+            { "const": "beijingDC1", "title": "北京A区（beijingDC1）" },
+            { "const": "beijingDC4", "title": "北京D区（beijingDC4）" },
+            { "const": "neimengDC1", "title": "内蒙A区（neimengDC1）" },
+            { "const": "neimengDC3", "title": "内蒙C区（neimengDC3）" },
+            { "const": "foshanDC1", "title": "佛山A区（foshanDC1）" },
+            { "const": "chongqingDC1", "title": "重庆A区（chongqingDC1）" },
+            { "const": "yangzhouDC1", "title": "扬州A区（yangzhouDC1）" }
+          ]
+        },
+        "maxReplicas": {
+          "type": "integer",
+          "group": "开机与扩缩策略",
+          "title": "自动最大台数",
+          "description": "队列有任务时最多开到该台数；填 0 表示暂不自动开机（可随时在概览页手动开）",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 64,
+          "when": { "autoScale": true }
+        },
+        "manualReplicas": {
+          "type": "integer",
+          "group": "开机与扩缩策略",
+          "title": "目标台数",
+          "description": "保存后立即将自动池扩缩到该台数；填 0 表示自动池排空关机，不影响在概览页手动临时开启的实例（全部关闭请点「全部排空并关机」）",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 64,
+          "when": { "autoScale": false }
+        },
+        "idleShutdownMinutes": {
+          "type": "integer",
+          "group": "开机与扩缩策略",
+          "title": "空闲自动关机（分钟）",
+          "description": "队列清空、设备空闲且帧包传完满该时长后自动排空两侧（Pro 与弹性）已登记实例；填 0 关闭自动关机",
+          "default": 5,
+          "minimum": 0,
+          "maximum": 1440
+        },
+        "imageUuid": {
+          "type": "string",
+          "advanced": true,
+          "title": "镜像 UUID（选填）",
+          "description": "留空默认官方基础镜像 base-image-ec1e9vdbd3（Ubuntu 22.04 / CUDA 12.8）；私有镜像填 image-xxxxxxxxxx 可秒开"
+        },
+        "cudaMin": {
+          "type": "integer",
+          "advanced": true,
+          "title": "最低 CUDA 版本（0=按型号自动）",
+          "description": "整数格式，如 128 代表 12.8；用 CUDA 12.8 镜像开 4090 时建议填 128 避免撞老驱动",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 132
+        },
+        "cudaMax": {
+          "type": "integer",
+          "advanced": true,
+          "title": "最高 CUDA 版本（弹性上限 132）",
+          "description": "弹性部署 CUDA 支持区间上限，默认 132（即 13.2）",
+          "default": 132,
+          "minimum": 118,
+          "maximum": 132,
+          "when": { "backend": "elastic" }
+        },
+        "fallbackGpus": {
+          "type": "string",
+          "advanced": true,
+          "title": "弹性备选 GPU 列表（逗号分隔）",
+          "description": "例如：RTX PRO 6000,RTX 5090,vGPU-48GB；留空只用默认型号",
+          "when": { "backend": "elastic" }
+        },
+        "fallbackRegions": {
+          "type": "string",
+          "advanced": true,
+          "title": "备选地区列表（逗号分隔）",
+          "description": "例如：beijingDC2,westDC3；留空只用上方所选地区"
+        },
+        "maxPriceYuan": {
+          "type": "number",
+          "advanced": true,
+          "title": "弹性最高单价（元/小时，0=按型号默认）",
+          "description": "超过该价格的机器不调度",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 200,
+          "when": { "backend": "elastic" }
+        },
+        "proExpandDiskGb": {
+          "type": "integer",
+          "advanced": true,
+          "title": "Pro 扩容数据盘（GB）",
+          "description": "默认 0（不额外扩容）",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 500,
+          "when": { "backend": "pro" }
+        },
+        "proAutoRelease": {
+          "type": "boolean",
+          "advanced": true,
+          "title": "Pro 关机后自动释放实例",
+          "description": "默认关闭（仅关机停止 GPU 计费，保留实例由你核对后手动释放）；开启后仅自动释放本工作区登记的已关机 Pro 实例",
+          "default": false,
+          "when": { "backend": "pro" }
+        },
+        "autoBlacklistUnhealthy": {
+          "type": "boolean",
+          "advanced": true,
+          "title": "弹性异常容器自动拉黑宿主机 24 小时",
+          "description": "同一弹性容器连续异常 3 次（或启动卡住超时）时，自动拉黑其所在宿主机 24 小时并以 no_cache 销毁换新机；半数以上容器同时异常时自动熔断防误封",
+          "default": true
+        }
+      }
+    }
+  }
+}
