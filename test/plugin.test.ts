@@ -11,6 +11,14 @@ import { estimateJobChunks } from '../src/snapshot.ts'
 import { computeDesired, createReconciler, inspectPendingFramePacks, inspectQueue, inspectQueueDemand, inspectTokenDiagnostic, listPendingOps, resolveTokenInstall, setDevicesRender, summarizeCloudInventory } from '../src/scaler.ts'
 
 describe('config & GPU presets (v0.5.0 split + legacy compat)', () => {
+  test('replica counts: auto max defaults to 10, no cap of the plugin own below 1000', () => {
+    expect(parseConfig({ autodlToken: 't', autoScale: true }).replicas).toBe(10)
+    expect(parseConfig({ autodlToken: 't', autoScale: true, maxReplicas: 0 }).replicas).toBe(0)
+    expect(parseConfig({ autodlToken: 't', autoScale: true, maxReplicas: 250 }).replicas).toBe(250)
+    expect(parseConfig({ autodlToken: 't', autoScale: true, maxReplicas: 99999 }).replicas).toBe(1000)
+    expect(parseConfig({ autodlToken: 't', autoScale: false }).replicas).toBe(0)
+  })
+
   test('parses split backend + autoScale + backend-specific DC/replicas + strips Bearer prefix', () => {
     const cfg = parseConfig({
       autodlToken: 'Bearer my-secret-tok',
@@ -2917,6 +2925,7 @@ describe('chunk-aware autoscaling & elastic 6006 protocol (v0.6.6)', () => {
         backend: 'elastic',
         autoScale: true,
         elasticMaxReplicas: 4,
+        maxReplicas: 0,
         autoBlacklistUnhealthy: true,
       }),
       api: {

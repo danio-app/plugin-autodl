@@ -187,9 +187,8 @@
           "group": "开机与扩缩策略",
           "title": "自动最大台数",
           "description": "队列有任务时最多开到该台数；填 0 表示暂不自动开机（可随时在概览页手动开）",
-          "default": 0,
+          "default": 10,
           "minimum": 0,
-          "maximum": 100,
           "when": { "autoScale": true }
         },
         "manualReplicas": {
@@ -199,7 +198,6 @@
           "description": "保存后立即将自动池扩缩到该台数；填 0 表示自动池排空关机，不影响在概览页手动临时开启的实例（全部关闭请点「全部排空并关机」）",
           "default": 0,
           "minimum": 0,
-          "maximum": 100,
           "when": { "autoScale": false }
         },
         "idleShutdownMinutes": {

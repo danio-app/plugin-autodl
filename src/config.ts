@@ -7,6 +7,7 @@
 import type { AutoDLBalance } from './autodl.ts'
 
 export const DEFAULT_BASE_IMAGE = 'base-image-ec1e9vdbd3'
+export const MAX_REPLICAS = 1000
 
 export interface GpuPreset {
   proSpec: string
@@ -208,10 +209,13 @@ export function parseConfig(raw: AutoDLSettings = {}): ParsedConfig {
   const cudaMax = Math.max(cudaMin, int('cudaMax', 132, 118, 132))
 
   // Resolve replica count (new split fields fall back to legacy replicas)
-  const legacyReplicas = int('replicas', 0, 0, 100)
+  // no cap of the plugin's own: the workspace's plan decides how many
+  // render at once; 1000 only stops a slip of the keyboard from starting
+  // thousands of paid machines
+  const legacyReplicas = int('replicas', 0, 0, MAX_REPLICAS)
   const replicas = autoScale
-    ? (raw.maxReplicas !== undefined && raw.maxReplicas !== null ? int('maxReplicas', 0, 0, 100) : legacyReplicas)
-    : (raw.manualReplicas !== undefined && raw.manualReplicas !== null ? int('manualReplicas', 0, 0, 100) : legacyReplicas)
+    ? (raw.maxReplicas !== undefined && raw.maxReplicas !== null ? int('maxReplicas', 10, 0, MAX_REPLICAS) : (raw.replicas !== undefined && raw.replicas !== null ? legacyReplicas : 10))
+    : (raw.manualReplicas !== undefined && raw.manualReplicas !== null ? int('manualReplicas', 0, 0, MAX_REPLICAS) : legacyReplicas)
 
   const idleShutdownMinutes = int('idleShutdownMinutes', 5, 0, 1440)
   const minBalanceYuan = int('minBalanceYuan', 20, 0, 100000)
