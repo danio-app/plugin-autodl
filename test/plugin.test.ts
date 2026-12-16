@@ -80,6 +80,8 @@ describe('parseDanioInstallCommand & bootstrap auto tmp/fs fallback', () => {
     expect(cmd).toContain('--binary')
     expect(cmd).toContain('/root/autodl-fs/danio-bin/0.1.2-rc.10/danio')
     expect(cmd).toContain('tail -n +4')
+    expect(cmd).toContain('_fresh=1')
+    expect(cmd).toContain('$(hostname')
     const noVersion = parseDanioInstallCommand('curl -fsSL https://host.example/install.sh | sh -s -- -e https://host.example -t dnt1.a.b')
     const plain = buildBootstrapCommand({ workspaceId: 'ws-1', install: noVersion, foreground: false })
     expect(plain).not.toContain('--binary')

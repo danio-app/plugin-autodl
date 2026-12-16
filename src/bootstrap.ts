@@ -168,6 +168,7 @@ export function buildBootstrapCommand(opts: {
     `if [ -d /root/autodl-tmp ]; then LOG_DIR=${shQuote(localLogDir)}; fi`,
     'mkdir -p "$LOG_DIR"',
     'DANIO_BIN=""',
+    '_fresh=0',
     'if command -v danio >/dev/null 2>&1; then DANIO_BIN="$(command -v danio)"; elif [ -x /opt/danio/danio ]; then DANIO_BIN=/opt/danio/danio; fi',
     'if [ -z "$DANIO_BIN" ]; then',
     '  _inst_ok=0',
@@ -177,11 +178,15 @@ export function buildBootstrapCommand(opts: {
     `    if curl -fsSL --connect-timeout 15 --max-time 45 --retry 2 --retry-delay 2 ${shQuote(scriptUrl)} -o /tmp/danio-install.sh; then`,
     ...(cachedArgs
       ? [
-          // a script too old for --binary refuses it: then as before
-          `      if [ -f ${shQuote(`${cacheDir}/danio`)} ] && $_TO sh /tmp/danio-install.sh ${cachedArgs.map(shQuote).join(' ')}; then _inst_ok=1; break; fi`,
+          // a copy that fails (a bad file, or a script too old for
+          // --binary) is dropped, and the download goes as before
+          `      if [ -f ${shQuote(`${cacheDir}/danio`)} ]; then`,
+          `        if $_TO sh /tmp/danio-install.sh ${cachedArgs.map(shQuote).join(' ')}; then _inst_ok=1; break; fi`,
+          `        rm -f ${shQuote(`${cacheDir}/danio`)}`,
+          '      fi',
         ]
       : []),
-    `      if $_TO sh /tmp/danio-install.sh ${installArgs.map(shQuote).join(' ')}; then _inst_ok=1; break; fi`,
+    `      if $_TO sh /tmp/danio-install.sh ${installArgs.map(shQuote).join(' ')}; then _inst_ok=1; _fresh=1; break; fi`,
     '    fi',
     '    rm -f /tmp/danio-install.sh',
     '    echo "[danio-autodl] install attempt $_try failed or timed out, retrying..." >&2',
@@ -194,8 +199,12 @@ export function buildBootstrapCommand(opts: {
   ]
   if (cacheDir) {
     lines.push(
-      `if [ -d /root/autodl-fs ] && [ ! -f ${shQuote(`${cacheDir}/danio`)} ]; then`,
-      `  mkdir -p ${shQuote(cacheDir)} && cp "$DANIO_BIN" ${shQuote(cacheDir)}/danio.$$ && mv -f ${shQuote(cacheDir)}/danio.$$ ${shQuote(`${cacheDir}/danio`)} || true`,
+      // only a program this machine just downloaded at that version: one
+      // already in the image may be another version
+      `if [ "$_fresh" -eq 1 ] && [ -d /root/autodl-fs ] && [ ! -f ${shQuote(`${cacheDir}/danio`)} ]; then`,
+      // the temporary name is this machine's: PIDs repeat across containers
+      '  _part="danio.$(hostname 2>/dev/null || echo m).$$"',
+      `  mkdir -p ${shQuote(cacheDir)} && cp "$DANIO_BIN" ${shQuote(cacheDir)}/"$_part" && mv -f ${shQuote(cacheDir)}/"$_part" ${shQuote(`${cacheDir}/danio`)} || rm -f ${shQuote(cacheDir)}/"$_part"`,
       `  ls -1dt ${shQuote(DANIO_BIN_CACHE)}/*/ 2>/dev/null | tail -n +4 | while IFS= read -r _old; do rm -rf "$_old"; done`,
       'fi',
     )
