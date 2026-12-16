@@ -916,6 +916,26 @@ describe('recheck-053 regressions: pending remote pause, mixed elastic idle, mis
     })
   }
 
+  test('under the balance floor no machines are started; topped up, scaling resumes', async () => {
+    const cfg = { backend: 'elastic', manualReplicas: 2, maxPriceYuan: 10, idleShutdownMinutes: 0 } as const
+    const { ctx, calls, autodl } = makeHarness({ cfg, pro: [], device: { settings: { render: true } }, applyScale: true })
+    let assets = 15_000
+    autodl.getBalance = async () => ({ assets })
+    const notes: string[] = []
+    const notify = ctx.notify
+    ctx.notify = (title: string, body?: string) => { notes.push(title); return notify(title, body) }
+    const rec = createReconciler({ ctx, autodl, cfg: parseConfig({ ...cfg, autodlToken: 't', autoScale: false, exposeWeb6006: false }) })
+    await rec.runOnce('timer')
+    await rec.runOnce('timer')
+    expect(calls).toEqual([])
+    expect(notes.filter(n => n.includes('余额不足')).length).toBe(1)
+    expect(JSON.stringify(await rec.buildView())).toContain('已暂停扩容')
+    // floor off: starts
+    const off = createReconciler({ ctx, autodl, cfg: parseConfig({ ...cfg, autodlToken: 't', autoScale: false, exposeWeb6006: false, minBalanceYuan: 0 }) })
+    await off.runOnce('timer')
+    expect(calls).toEqual(['create-dep new1'])
+  })
+
   test('a danio-side template change keeps scaling the old deployment; a deployment-side one waits with a notice', async () => {
     const cfg = { backend: 'elastic', manualReplicas: 1, maxPriceYuan: 10, idleShutdownMinutes: 0 } as const
     const { rec, calls, ctx, device, autodl } = makeHarness({

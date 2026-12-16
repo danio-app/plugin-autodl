@@ -5,7 +5,7 @@
 
 import type { ActionResult, JobDetail, PluginContext, StatusView } from '@danio-app/plugin'
 import type { AutoDLBalance, AutoDLClientLike, GpuStockEntry } from './autodl.ts'
-import type { AutoDLSettings, ParsedConfig } from './config.ts'
+import { isBalanceLow, type AutoDLSettings, type ParsedConfig } from './config.ts'
 import {
   executeAutoBlacklistUnhealthy,
   executeBlacklistContainer,
@@ -96,6 +96,7 @@ export function createReconciler({ ctx, cfg, autodl, now = () => Date.now() }: R
   let cachedBalance: AutoDLBalance | null = null
   let balanceFetchedAt = 0
   let lastBalanceError = ''
+  let lowBalanceNotified = false
   const regionStockCache = new Map<string, { fetchedAt: number, data: Record<string, GpuStockEntry> }>()
   let lastErrorMsg = ''
   let lastErrorNotifiedAt = 0
@@ -424,7 +425,21 @@ export function createReconciler({ ctx, cfg, autodl, now = () => Date.now() }: R
         }
       }
 
-      const targetMain = Math.max(0, Math.min(decision.desired, cfg.replicas))
+      let targetMain = Math.max(0, Math.min(decision.desired, cfg.replicas))
+      // low balance: no more machines; those running go on and stop as usual
+      const balanceNow = await fetchBalance()
+      const low = isBalanceLow(cfg, balanceNow)
+      if (low && targetMain > mainReplicas) {
+        targetMain = mainReplicas
+        if (!lowBalanceNotified) {
+          lowBalanceNotified = true
+          ctx.log.warn(`AutoDL 余额 ￥${(Number(balanceNow?.assets ?? 0) / 1000).toFixed(2)} 低于下限 ￥${cfg.minBalanceYuan}，暂停开新机器`)
+          ctx.notify('AutoDL 余额不足，已暂停扩容', `余额低于 ￥${cfg.minBalanceYuan}，充值后自动恢复`)
+        }
+      }
+      else if (!low) {
+        lowBalanceNotified = false
+      }
       const result = cfg.backend === 'elastic'
         ? await executeElastic({ ctx, cfg, autodl, state, inventory, devices, pendingPacks, queue, desired: targetMain, decisionReason: decision.reason, ownedTokens: ownedTokensAfterPlan, tokenPlan, webToken: webInfo.token, now })
         : await executePro({ ctx, cfg, autodl, state, inventory, devices, pendingPacks, queue, desired: targetMain, decisionReason: decision.reason, ownedTokens: ownedTokensAfterPlan, tokenPlan, webToken: webInfo.token, now })

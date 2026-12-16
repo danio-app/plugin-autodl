@@ -23,7 +23,7 @@ export interface ActionFormResult {
 }
 import type { AutoDLBalance, AutoDLContainer, AutoDLInstanceInfo, GpuStockEntry } from './autodl.ts'
 import { AUTODL_WEB_PORT } from './bootstrap.ts'
-import { DATA_CENTER_LABELS, formatRegion, GPU_PRESETS, type ParsedConfig } from './config.ts'
+import { DATA_CENTER_LABELS, formatRegion, GPU_PRESETS, isBalanceLow, type ParsedConfig } from './config.ts'
 import { deviceRenderState } from './safety.ts'
 import {
   deviceMatchesCloudId,
@@ -438,7 +438,14 @@ export function renderStatusView(opts: {
       body: 'danio 要求 DANIO_TOKEN 至少 32 位；当前已回退使用自动生成的 32 位统一密钥，可在下方表格复制。',
     })
   }
-  if (balance && Number(balance.assets ?? 0) < 20_000) {
+  if (isBalanceLow(cfg, balance)) {
+    notices.push({
+      color: 'warning',
+      title: `AutoDL 余额低于下限，已暂停扩容（￥${yuan(balance!.assets)}）`,
+      body: `余额低于 ￥${cfg.minBalanceYuan} 时不开新机器，已开的照常渲染；欠费会被 AutoDL 关机。充值后自动恢复。`,
+    })
+  }
+  else if (balance && Number(balance.assets ?? 0) < 20_000) {
     notices.push({
       color: 'warning',
       title: `AutoDL 余额偏低（￥${yuan(balance.assets)}）`,

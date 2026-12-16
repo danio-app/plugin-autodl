@@ -20,6 +20,9 @@ Requires `danio >= v0.1.2-rc.9`.
 - **Fault protection**: detects rapid-crashing hosts (auto-blacklists for 24h), replaces stuck-unjoined containers, and auto-recovers from stale device tokens.
 - **Built-in 6006 web UI**: optionally exposes each worker's danio web UI on port `6006` with a shared 32-character login token.
 - **Zero-config AutoDL mounts**: automatically configures `/root/autodl-tmp` for cache/work and `/root/autodl-fs` for shared cache (with optional GB cap).
+- **Shared danio download**: the first machine of a danio version keeps it in `/root/autodl-fs/danio-bin/<version>/`; the region's other machines copy it, checked against the official checksum (newest three versions kept).
+- **Balance floor**: autoscaling starts no new machines while the AutoDL balance is under the floor (default ¥20); running ones go on.
+- **Quiet event handling**: frequent events (shots done, devices joining) fold into one reconcile every 20 s; new work and a busy queue still act at once.
 
 ## Development
 

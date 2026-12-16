@@ -4,6 +4,8 @@
  * + `maxReplicas`/`manualReplicas`) and legacy v0.2–0.4 keys (`runMode`, `dataCenter`, `replicas`).
  */
 
+import type { AutoDLBalance } from './autodl.ts'
+
 export const DEFAULT_BASE_IMAGE = 'base-image-ec1e9vdbd3'
 
 export interface GpuPreset {
@@ -65,6 +67,7 @@ export interface AutoDLSettings extends Record<string, unknown> {
   replicas?: number
   gpuPreset?: string
   idleShutdownMinutes?: number
+  minBalanceYuan?: number
   imageUuid?: string
   cudaMin?: number
   cudaMax?: number
@@ -103,6 +106,8 @@ export interface ParsedConfig {
   maxReplicas: number
   autoScaleDown: boolean
   idleShutdownMinutes: number
+  /** Below this balance no more machines are started (0: no limit). */
+  minBalanceYuan: number
   imageUuid: string
   reuseContainer: boolean
   proExpandDiskGb: number
@@ -209,6 +214,7 @@ export function parseConfig(raw: AutoDLSettings = {}): ParsedConfig {
     : (raw.manualReplicas !== undefined && raw.manualReplicas !== null ? int('manualReplicas', 0, 0, 64) : legacyReplicas)
 
   const idleShutdownMinutes = int('idleShutdownMinutes', 5, 0, 1440)
+  const minBalanceYuan = int('minBalanceYuan', 20, 0, 100000)
   const proExpandDiskGb = int('proExpandDiskGb', 0, 0, 500)
   const sharedCacheGb = int('sharedCacheGb', 0, 0, 10000)
   const proAutoRelease = raw.proAutoRelease === true
@@ -246,6 +252,7 @@ export function parseConfig(raw: AutoDLSettings = {}): ParsedConfig {
     manualReplicas: replicas,
     maxReplicas: Math.max(1, replicas),
     autoScaleDown: idleShutdownMinutes > 0,
+    minBalanceYuan,
     idleShutdownMinutes,
     imageUuid: str('imageUuid', DEFAULT_BASE_IMAGE),
     reuseContainer: true,
@@ -265,4 +272,11 @@ export function isFingerprintHost(address: string): boolean {
   catch {
     return false
   }
+}
+
+/** Whether the balance is under the configured floor; unknown is not low. */
+export function isBalanceLow(cfg: Pick<ParsedConfig, 'minBalanceYuan'>, balance: AutoDLBalance | null): boolean {
+  if (!balance || cfg.minBalanceYuan <= 0) return false
+  const assets = Number(balance.assets)
+  return Number.isFinite(assets) && assets < cfg.minBalanceYuan * 1000
 }

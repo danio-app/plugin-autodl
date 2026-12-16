@@ -211,6 +211,15 @@
           "minimum": 0,
           "maximum": 1440
         },
+        "minBalanceYuan": {
+          "type": "integer",
+          "group": "开机与扩缩策略",
+          "title": "余额下限（元）",
+          "description": "AutoDL 余额低于此数时自动扩缩不再开新机器，已开的照常渲染和关机，手动「开机…」不受限；填 0 不限制",
+          "default": 20,
+          "minimum": 0,
+          "maximum": 100000
+        },
         "imageUuid": {
           "type": "string",
           "advanced": true,
