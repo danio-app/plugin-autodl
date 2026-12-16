@@ -5,6 +5,7 @@
 
 import type {
   ActionDef,
+  ActionFormResult,
   StatusView,
   ViewBadge,
   ViewMetric,
@@ -25,13 +26,7 @@ export function joinDirs(cache: string, work: string): string {
   return `缓存 ${cache} · 工作 ${work}`
 }
 
-export type DynamicActionDef = ActionDef & { dynamic?: boolean }
-
-export interface ActionFormResult {
-  params?: Record<string, unknown>
-  values?: Record<string, unknown>
-  description?: string
-}
+export type { ActionFormResult }
 import type { AutoDLBalance, AutoDLContainer, AutoDLInstanceInfo, GpuStockEntry } from './autodl.ts'
 import { AUTODL_WEB_PORT } from './bootstrap.ts'
 import { DATA_CENTER_LABELS, formatRegion, GPU_PRESETS, isBalanceLow, type ParsedConfig } from './config.ts'
@@ -47,7 +42,7 @@ import {
 } from './snapshot.ts'
 import { listPendingOps, type PluginStateData } from './state.ts'
 
-export const LAUNCH_ACTION: DynamicActionDef = {
+export const LAUNCH_ACTION: ActionDef = {
   id: 'launch',
   label: '开机…',
   description: '按需临时开启指定型号与地区的 GPU 实例（支持混开不同显卡）',
@@ -266,7 +261,7 @@ function buildGpuOneOf(
   return gpuOneOf
 }
 
-function buildLaunchAction(cfg: ParsedConfig): DynamicActionDef {
+function buildLaunchAction(cfg: ParsedConfig): ActionDef {
   const baseProps = (LAUNCH_ACTION.params as Record<string, any>).properties
   const defaultProDc = cfg.dataCenter || 'beijingDC2'
   const defaultElasticDc = cfg.dataCenter && cfg.dataCenter !== 'auto' ? cfg.dataCenter : 'beijingDC2'

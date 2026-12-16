@@ -5,14 +5,14 @@
     "": {
       "name": "@danio-app/plugin-autodl",
       "devDependencies": {
-        "@danio-app/plugin": "^1.0.2",
+        "@danio-app/plugin": "^1.1.0",
         "@types/node": "^22.0.0",
         "typescript": "^5.8.0",
       },
     },
   },
   "packages": {
-    "@danio-app/plugin": ["@danio-app/plugin@1.0.2", "", {}, "sha512-O/fOJS8HlkdMexkeyq5ajHatamHvz3BsjGwedD7aFiTwAHR4Pe9IAZH79g5hD5d3TqPqM/YxlB1IYlEHUoNuRw=="],
+    "@danio-app/plugin": ["@danio-app/plugin@1.1.0", "", {}, "sha512-MZCbpwkTu2eUR3p7s/3cP5tU8xPxiE9Md3N/j63fez7RylLj0Mb3po0cCMcGVybCvSnBPgtPKsp87/ZFQijalw=="],
 
     "@types/node": ["@types/node@22.20.8", "", { "dependencies": { "undici-types": "~6.21.0" } }, "sha512-HIbu2jGjtyPQptTmB/D/rtGXwdz5ZRxQ9AkMJCT/t7jNNg/+91X+pOBGV9/PC1Qt78QXrnptUfkssoDQyWgsAA=="],
 
