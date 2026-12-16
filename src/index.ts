@@ -9,6 +9,7 @@ import { parseConfig, type AutoDLSettings } from './config.ts'
 import { createReconciler, inspectTokenDiagnostic } from './scaler.ts'
 import { loadState } from './state.ts'
 import { renderSetupView } from './view.ts'
+import { createEventGate } from './gate.ts'
 
 const SUBSCRIBED_EVENTS: PluginEventType[] = [
   'queue.busy',
@@ -63,6 +64,8 @@ const init: Plugin<AutoDLSettings> = async (ctx) => {
   })
 
   void reconcile('startup')
+  // shots done, devices joining: folded into one reconcile every 20 s
+  const gate = createEventGate(reconcile)
 
   const timer = setInterval(() => {
     void reconcile('timer')
@@ -73,7 +76,7 @@ const init: Plugin<AutoDLSettings> = async (ctx) => {
     events: {
       types: SUBSCRIBED_EVENTS,
       handle: async (event) => {
-        await reconcile(`event:${event?.type ?? 'unknown'}`)
+        gate.event(event?.type ?? 'unknown')
       },
     },
     view: async () => buildView({ forceBalance: true }),
