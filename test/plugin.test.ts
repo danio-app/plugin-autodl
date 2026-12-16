@@ -74,6 +74,31 @@ describe('parseDanioInstallCommand & bootstrap auto tmp/fs fallback', () => {
     expect(cmd).toContain('wait "$SERVE_PID"')
   })
 
+  test('danio kept on autodl-fs by version: copied when there, cached after install, old versions pruned', () => {
+    const withVersion = parseDanioInstallCommand('curl -fsSL https://danio.app/install.sh | sh -s -- -e https://lqk4gwrgk4ktzzizzgqzl5da4b.relay.danio.app:7422 -t dnt1.ws.sec -v 0.1.2-rc.10')
+    const cmd = buildBootstrapCommand({ workspaceId: 'ws-1', install: withVersion, foreground: false })
+    expect(cmd).toContain('--binary')
+    expect(cmd).toContain('/root/autodl-fs/danio-bin/0.1.2-rc.10/danio')
+    expect(cmd).toContain('tail -n +4')
+    const noVersion = parseDanioInstallCommand('curl -fsSL https://host.example/install.sh | sh -s -- -e https://host.example -t dnt1.a.b')
+    const plain = buildBootstrapCommand({ workspaceId: 'ws-1', install: noVersion, foreground: false })
+    expect(plain).not.toContain('--binary')
+    expect(plain).not.toContain('danio-bin')
+    const bad = buildBootstrapCommand({ workspaceId: 'ws-1', install: { ...withVersion, version: '1.0/../../x' }, foreground: false })
+    expect(bad).not.toContain('danio-bin')
+    // the script parses as sh, where there is one: the foreground form is
+    // `sh -c '<script>'`, checked with -n only, never run
+    const sh = Bun.which('sh')
+    if (sh) {
+      for (const install of [withVersion, noVersion]) {
+        const c = buildBootstrapCommand({ workspaceId: 'ws-1', install, foreground: true })
+        expect(c.startsWith('sh -c ')).toBe(true)
+        const r = Bun.spawnSync([sh, '-c', `sh -n -c ${c.slice('sh -c '.length)}`], { stdin: 'ignore', timeout: 15_000 })
+        expect(r.exitCode).toBe(0)
+      }
+    }
+  }, 30_000)
+
   test('auto-falls back to /root/autodl-tmp and /root/autodl-fs when token omits dirs', () => {
     const parsed = parseDanioInstallCommand('curl -fsSL https://host.example/install.sh | sh -s -- -e https://host.example -t dnt1.a.b')
     expect(parsed.cacheDir).toBe('')

@@ -11,6 +11,7 @@ export const DEFAULT_TMP_CACHE_DIR = '/root/autodl-tmp/danio/cache'
 export const DEFAULT_TMP_WORK_DIR = '/root/autodl-tmp/danio/work'
 export const DEFAULT_FS_SHARED_DIR = '/root/autodl-fs/danio-shared'
 export const AUTODL_WEB_PORT = 6006
+export const DANIO_BIN_CACHE = '/root/autodl-fs/danio-bin'
 export const AUTODL_PROXY_ADDRESSES = '0.0.0.0,https://*.seetacloud.com:8443,https://*.seetacloud.com,https://*.autodl.com:8443,https://*.autodl.com'
 
 export interface ParsedInstallCommand {
@@ -151,6 +152,14 @@ export function buildBootstrapCommand(opts: {
   if (install.version) installArgs.push('-v', install.version)
 
   const localLogDir = '/root/autodl-tmp/danio'
+  // danio kept on the region's shared disk, one folder per version: the
+  // first machine of a version downloads it, the rest copy it (the install
+  // script still checks it against the official checksum, --binary). A
+  // host on a new version gives a new -v, so a new folder; the oldest go.
+  const cacheDir = install.version && /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$/.test(install.version)
+    ? `${DANIO_BIN_CACHE}/${install.version}`
+    : ''
+  const cachedArgs = cacheDir ? [...installArgs, '--binary', `${cacheDir}/danio`] : null
 
   const lines = [
     'set -eu',
@@ -165,7 +174,15 @@ export function buildBootstrapCommand(opts: {
     '  _TO=""',
     '  if command -v timeout >/dev/null 2>&1; then _TO="timeout -k 10 120"; fi',
     '  for _try in 1 2 3; do',
-    `    if curl -fsSL --connect-timeout 15 --max-time 45 --retry 2 --retry-delay 2 ${shQuote(scriptUrl)} -o /tmp/danio-install.sh && $_TO sh /tmp/danio-install.sh ${installArgs.map(shQuote).join(' ')}; then _inst_ok=1; break; fi`,
+    `    if curl -fsSL --connect-timeout 15 --max-time 45 --retry 2 --retry-delay 2 ${shQuote(scriptUrl)} -o /tmp/danio-install.sh; then`,
+    ...(cachedArgs
+      ? [
+          // a script too old for --binary refuses it: then as before
+          `      if [ -f ${shQuote(`${cacheDir}/danio`)} ] && $_TO sh /tmp/danio-install.sh ${cachedArgs.map(shQuote).join(' ')}; then _inst_ok=1; break; fi`,
+        ]
+      : []),
+    `      if $_TO sh /tmp/danio-install.sh ${installArgs.map(shQuote).join(' ')}; then _inst_ok=1; break; fi`,
+    '    fi',
     '    rm -f /tmp/danio-install.sh',
     '    echo "[danio-autodl] install attempt $_try failed or timed out, retrying..." >&2',
     '    sleep $((_try * 3))',
@@ -175,6 +192,14 @@ export function buildBootstrapCommand(opts: {
     '  DANIO_BIN="$(command -v danio || echo /opt/danio/danio)"',
     'fi',
   ]
+  if (cacheDir) {
+    lines.push(
+      `if [ -d /root/autodl-fs ] && [ ! -f ${shQuote(`${cacheDir}/danio`)} ]; then`,
+      `  mkdir -p ${shQuote(cacheDir)} && cp "$DANIO_BIN" ${shQuote(cacheDir)}/danio.$$ && mv -f ${shQuote(cacheDir)}/danio.$$ ${shQuote(`${cacheDir}/danio`)} || true`,
+      `  ls -1dt ${shQuote(DANIO_BIN_CACHE)}/*/ 2>/dev/null | tail -n +4 | while IFS= read -r _old; do rm -rf "$_old"; done`,
+      'fi',
+    )
+  }
 
   if (install.autoUpdate) {
     lines.push('"$DANIO_BIN" config set auto_update true >/dev/null 2>&1 || true')
