@@ -1,36 +1,32 @@
 # @danio-app/plugin-autodl
 
-[danio](https://danio.app) 工作区主机插件：连接 AutoDL（容器实例 Pro / 企业弹性部署），复用 danio 多台设备令牌的目录与下载配置，支持实时监控余额与实例、按渲染队列自动扩缩、按需混开不同显卡，以及关机前的帧包上传保护。
+AutoDL GPU bursting plugin for [danio](https://danio.app) workspaces. Supports both AutoDL **Elastic Deployments** and **Pro Instances**, reusing your danio device tokens for automatic setup and scaling.
 
-## 安装
+## Install
 
-在 danio 网页端进入 **工作区 → 插件 → 添加插件**：
+In danio, open **Workspace → Plugins → Add Plugin**:
 
-- **在线安装（推荐）**：直接填写 `@danio-app/plugin-autodl`（之后点「更新全部」自动原地升级）
-- **离线安装**：上传本地打包好的 `.tgz` 压缩包
+- **Online (recommended)**: enter `@danio-app/plugin-autodl`
+- **Offline**: upload a packed `.tgz` archive
 
-> **版本要求与升级说明（0.6.x）**：
-> - 需搭配 `danio >= v0.1.2-rc.9`（支持顶层确认按钮冻结传递 `pruneMissing` / `unlockPending` 参数）；搭配 `danio >= v0.1.2-rc.10` 可进一步启用「开机…」弹窗按需单区实时余卡查询、6006 外链点击及密钥脱敏复制。
-> - 新开或重启的容器默认开启 6006 网页访问（可在设置中关闭）；未指定令牌时新建的自动令牌默认权限为「可查看并渲染」（已有旧令牌不会自动提权）。
+Requires `danio >= v0.1.2-rc.9`.
 
-## 功能
+## Features
 
-- **独立概览页**：实时查看 AutoDL 余额与代金券（低于 ￥20 预警）、运行中 Pro / 弹性实例数、估算时薪、队列任务数与空闲关机倒计时、实例明细表（支持单行关机 / 停止 / 释放）及已接入的 danio 设备。
-- **按需混开不同显卡**：概览页点「开机…」，弹窗自由选择 Pro / 弹性部署、GPU 型号（PRO 6000 / RTX 5090 / vGPU-48GB / 4090D / H800 等）、地区与台数（1–8 台），无需修改自动扩缩默认设置。
-- **队列自动扩缩与空闲关机**：监听 `queue.busy` / `queue.idle` 与任务事件，有任务自动开机、空闲满设定时长后自动排空关机；支持一键「暂停调度 / 恢复调度」（暂停期间继续监控余额与实例），热改台数上限不会打断运行中的机器。
-- **弹性部署调价与缩容**。同时调低最高单价和目标台数时，插件会等渲染和帧包上传完成，再缩减现有部署的台数。新单价在旧部署停机并重建后生效，等待期间不会按旧模板扩容。
-- **6006 网页访问与统一密钥**：默认在 AutoDL 6006 端口开放容器内 danio 网页，自动生成并持久化一把 32 位统一登录密钥（概览页可直接查看复制或一键重置）。
-- **帧包上传保护**：自动缩容或点击「全部排空并关机」前，会先暂停设备接新镜头，检查全部任务（含待重试与离线设备）的帧包上传状态，遇查询异常或暂停失败默认保守拒关机。
-- **复用 danio 设备令牌**：直接读取令牌安装命令（自动识别「仅渲染」或「可查看」多台令牌），自动继承下载源、版本、`cache_dir`、`work_dir` 与 `/root/autodl-fs` 区域共享缓存，并支持在高级设置中配置 `FS 共享缓存上限（GB）` 自动按 LRU 淘汰旧缓存。
+- **Overview dashboard**: live AutoDL balance, active Pro / Elastic instances, estimated hourly cost, queue demand, idle-shutdown countdown, and connected danio devices.
+- **Queue-driven autoscaling**: scales up to match claimable chunks, supports per-machine tail idle scale-down, and drains safely before shutting down.
+- **On-demand launch**: launch mixed GPU types and regions directly from the overview with live per-region GPU stock lookup.
+- **Upload & drain safety**: pauses rendering and verifies pending frame-pack uploads before stopping or shrinking instances.
+- **Fault protection**: detects rapid-crashing hosts (auto-blacklists for 24h), replaces stuck-unjoined containers, and auto-recovers from stale device tokens.
+- **Built-in 6006 web UI**: optionally exposes each worker's danio web UI on port `6006` with a shared 32-character login token.
+- **Zero-config AutoDL mounts**: automatically configures `/root/autodl-tmp` for cache/work and `/root/autodl-fs` for shared cache (with optional GB cap).
 
-## 开发与测试
-
-使用 TypeScript + `@danio-app/plugin` 编写，由 danio 的 Bun 运行时零构建直接执行：
+## Development
 
 ```bash
+bun install
 bun run typecheck
 bun test
-npm pack
 ```
 
 ## License
