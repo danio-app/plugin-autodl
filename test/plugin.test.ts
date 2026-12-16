@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { beforeEach, describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createMockContext } from '@danio-app/plugin'
@@ -7,8 +7,30 @@ import { buildBootstrapCommand, DEFAULT_FS_SHARED_DIR, DEFAULT_TMP_CACHE_DIR, pa
 import { DEFAULT_BASE_IMAGE, isFingerprintHost, parseConfig, type AutoDLSettings } from '../src/config.ts'
 import initPlugin from '../src/index.ts'
 import { extractService6006Url } from '../src/view.ts'
-import { estimateJobChunks } from '../src/snapshot.ts'
+import { estimateJobChunks, forgetTokenInstalls, INSTALL_TTL_MS, readTokenInstall } from '../src/snapshot.ts'
+import { joinDirs } from '../src/view.ts'
 import { computeDesired, createReconciler, inspectPendingFramePacks, inspectQueue, inspectQueueDemand, inspectTokenDiagnostic, listPendingOps, resolveTokenInstall, setDevicesRender, summarizeCloudInventory } from '../src/scaler.ts'
+
+// each test's danio is its own: no install command carried over
+beforeEach(() => forgetTokenInstalls())
+
+test('token install commands: read once per token, again when it changed or after the TTL', async () => {
+  let reads = 0
+  const api = { get: async () => { reads++; return { token: {}, secret: 's', install: [] } } } as any
+  const token = { id: 't1', access: 'viewer', multi: true, render: true, name: 'autodl' } as any
+  await readTokenInstall(api, token, 0)
+  await readTokenInstall(api, token, INSTALL_TTL_MS - 1)
+  expect(reads).toBe(1)
+  await readTokenInstall(api, { ...token, access: 'none' }, INSTALL_TTL_MS - 1)
+  expect(reads).toBe(2)
+  await readTokenInstall(api, { ...token, access: 'none' }, 2 * INSTALL_TTL_MS)
+  expect(reads).toBe(3)
+})
+
+test('config table: cache and work under one folder show it once', () => {
+  expect(joinDirs('/root/autodl-tmp/danio/cache', '/root/autodl-tmp/danio/work')).toBe('/root/autodl-tmp/danio（cache、work）')
+  expect(joinDirs('/a/cache', '/b/work')).toBe('缓存 /a/cache · 工作 /b/work')
+})
 
 describe('config & GPU presets (v0.5.0 split + legacy compat)', () => {
   test('replica counts: auto max defaults to 10, no cap of the plugin own below 1000', () => {
@@ -252,7 +274,7 @@ describe('token diagnostics, scaler lifecycle, view, actions & frame-pack guard'
     expect(createPayloads[0].gpuSpecUuid).toBe('pro6000-p')
     expect(createPayloads[0].dataCenterList).toBeUndefined()
     expect(ctx.views.at(-1)?.summary).toContain('￥150.50')
-    expect(ctx.views.at(-1)?.tables?.some(t => t.title?.includes('设备令牌'))).toBe(true)
+    expect(ctx.views.at(-1)?.tables?.some(t => t.title === '接入配置')).toBe(true)
 
     devices = [{ id: 'dev-1', name: 'autodl-01', tokenId: 'tok-p', online: true, blocked: false, working: null, settings: { node: { render: true } } }]
     const cfgDown = parseConfig({ autodlToken: 't', backend: 'pro', autoScale: false, gpuPreset: 'PRO 6000 (96G)', proDataCenter: 'auto', manualReplicas: 0, idleShutdownMinutes: 0 })
@@ -457,7 +479,7 @@ describe('token diagnostics, scaler lifecycle, view, actions & frame-pack guard'
 
     const { buildView, actions } = createReconciler({ ctx, cfg, autodl })
     const view1 = await buildView()
-    const diagTable = view1.tables?.find(t => t.title.includes('6006'))
+    const diagTable = view1.tables?.find(t => t.title === '接入配置')
     const tokRow = diagTable?.rows.find(r => r.id === 'token')
     const webRow = diagTable?.rows.find(r => r.id === 'webToken')
     expect(tokRow?.cells.value).toContain('可查看')
@@ -479,7 +501,7 @@ describe('token diagnostics, scaler lifecycle, view, actions & frame-pack guard'
     expect(createdStartCommand).toContain('"running"')
 
     const rotated = await actions.resetWebToken()
-    const token2 = String(rotated.view?.tables?.find(t => t.title.includes('6006'))?.rows.find(r => r.id === 'webToken')?.cells.value ?? '')
+    const token2 = String(rotated.view?.tables?.find(t => t.title === '接入配置')?.rows.find(r => r.id === 'webToken')?.cells.value ?? '')
     expect(token2.length).toBe(32)
     expect(token2).not.toBe(token1)
 
@@ -2419,9 +2441,9 @@ describe('chunk-aware autoscaling & elastic 6006 protocol (v0.6.6)', () => {
     const shortCfg = parseConfig({ autodlToken: 'tok', danioToken: 'autodl', workerWebToken: 'short123' })
     const shortRec = createReconciler({ ctx, cfg: shortCfg, autodl: autodl as any, now: () => 1_000_000 })
     const shortView = await shortRec.buildView()
-    const cfgTable = shortView.tables?.find(t => t.title === '当前 danio 设备令牌与 6006 配置')
+    const cfgTable = shortView.tables?.find(t => t.title === '接入配置')
     const tokenRow = cfgTable?.rows?.find(r => r.id === 'webToken')
-    expect(tokenRow?.cells?.state).toBe('自动生成')
+    expect(tokenRow?.cells?.state).toBe('')
     expect(tokenRow?.actions?.some(a => a.id === 'resetWebToken')).toBe(true)
   })
 

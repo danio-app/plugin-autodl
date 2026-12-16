@@ -26,6 +26,25 @@ import {
 import type { AutoDLSettings, ParsedConfig } from './config.ts'
 import { recordActiveToken, type PluginStateData } from './state.ts'
 
+// A token's install command changes only when the token or the host's
+// addresses do; each read shows its secret and danio logs that, so it is
+// read again at most every INSTALL_TTL_MS (or when the token changed).
+export const INSTALL_TTL_MS = 10 * 60_000
+const installCache = new Map<string, { key: string, at: number, payload: NewToken }>()
+
+export async function readTokenInstall(api: DanioAPI, token: Token, now = Date.now()): Promise<NewToken> {
+  const key = [token.access, token.multi, token.render, token.name].join('|')
+  const hit = installCache.get(token.id)
+  if (hit && hit.key === key && now - hit.at < INSTALL_TTL_MS) return hit.payload
+  const payload = await api.get<NewToken>(`/api/v1/tokens/${token.id}/install`)
+  installCache.set(token.id, { key, at: now, payload })
+  return payload
+}
+
+export function forgetTokenInstalls(): void {
+  installCache.clear()
+}
+
 export interface ActiveJobEntry {
   id: string
   state: 'queued' | 'running'
@@ -717,7 +736,7 @@ export async function inspectTokenDiagnostic(
 
   let installPayload: NewToken
   try {
-    installPayload = await api.get<NewToken>(`/api/v1/tokens/${chosen.id}/install`)
+    installPayload = await readTokenInstall(api, chosen)
   }
   catch (err) {
     return {
@@ -758,7 +777,7 @@ export async function inspectTokenDiagnostic(
   }
 
   const sourceParts = [
-    parsed.from === 'official' ? '官方源' : '主机/默认',
+    parsed.from === 'official' ? '官方源' : '随主机',
     parsed.version ? `v${parsed.version}` : null,
     parsed.autoUpdate ? '自动更新' : null,
   ].filter(Boolean)
@@ -766,7 +785,7 @@ export async function inspectTokenDiagnostic(
   return {
     status: warnings.length ? 'warning' : 'ready',
     tokenId: chosen.id,
-    tokenLabel: `${chosen.name} (${chosen.multi ? '多台' : '单台'} · ${accessLabel(chosen.access)})`,
+    tokenLabel: `${chosen.name} · ${chosen.multi ? '多台' : '单台'} · ${accessLabel(chosen.access)}`,
     detail: chosen.id,
     address: parsed.address,
     cacheDir: parsed.cacheDir || `${DEFAULT_TMP_CACHE_DIR}（自动兜底）`,
@@ -810,7 +829,7 @@ export async function resolveTokenInstall(
 
   let installPayload: NewToken
   if (chosen) {
-    installPayload = await ctx.api.get<NewToken>(`/api/v1/tokens/${chosen.id}/install`)
+    installPayload = await readTokenInstall(ctx.api, chosen)
   }
   else {
     const baseBody = {

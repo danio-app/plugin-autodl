@@ -14,6 +14,17 @@ import type {
   ViewTable,
 } from '@danio-app/plugin'
 
+export const CONFIG_TABLE_TITLE = '接入配置'
+
+// joinDirs shows the cache and work folders on one line: a shared parent
+// once when they are its cache/ and work/
+export function joinDirs(cache: string, work: string): string {
+  const c = cache.match(/^(.*)\/cache$/)
+  const w = work.match(/^(.*)\/work$/)
+  if (c && w && c[1] === w[1]) return `${c[1]}（cache、work）`
+  return `缓存 ${cache} · 工作 ${work}`
+}
+
 export type DynamicActionDef = ActionDef & { dynamic?: boolean }
 
 export interface ActionFormResult {
@@ -647,22 +658,22 @@ export function renderStatusView(opts: {
       rows: instanceRows,
     },
     {
-      title: '当前 danio 设备令牌与 6006 配置',
+      title: CONFIG_TABLE_TITLE,
       columns: [
         { key: 'item', label: '项目' },
-        { key: 'value', label: '当前配置' },
+        { key: 'value', label: '配置' },
         { key: 'state', label: '状态' },
       ],
       rows: [
         {
           id: 'token',
-          cells: { item: '设备令牌', value: tokenDiag.tokenLabel, state: tokenBadge.text },
-          badge: tokenBadge,
+          // a state only when something is off: a ready token says nothing
+          cells: { item: '设备令牌', value: tokenDiag.tokenLabel, state: tokenDiag.status === 'ready' ? '' : tokenBadge.text },
+          ...(tokenDiag.status === 'ready' ? {} : { badge: tokenBadge }),
         },
         { id: 'address', cells: { item: '接入地址', value: tokenDiag.address, state: '' } },
         { id: 'source', cells: { item: '安装来源', value: tokenDiag.source, state: '' } },
-        { id: 'cacheDir', cells: { item: '缓存目录', value: tokenDiag.cacheDir, state: '' } },
-        { id: 'workDir', cells: { item: '工作目录', value: tokenDiag.workDir, state: '' } },
+        { id: 'dirs', cells: { item: '本机目录', value: joinDirs(tokenDiag.cacheDir, tokenDiag.workDir), state: '' } },
         {
           id: 'sharedCacheDir',
           cells: {
@@ -671,42 +682,29 @@ export function renderStatusView(opts: {
             state: '',
           },
         },
-        ...(cfg.exposeWeb6006
-          ? [
-              {
-                id: 'web6006',
-                cells: { item: '6006 网页访问', value: `端口 ${AUTODL_WEB_PORT} · 统一密钥（新开或重启容器生效）`, state: '已开启' },
-                badge: { column: 'state', text: '已开启', color: 'success' as const },
+        cfg.exposeWeb6006
+          ? {
+              id: 'webToken',
+              cells: {
+                item: `${AUTODL_WEB_PORT} 登录密钥`,
+                value: webInfo.token,
+                state: webInfo.source === 'custom' ? '自定义' : '',
               },
-              {
-                id: 'webToken',
-                cells: {
-                  item: '6006 登录密钥',
-                  value: webInfo.token,
-                  state: webInfo.source === 'custom' ? '自定义' : '自动生成',
-                },
-                secret: 'value',
-                copy: 'value',
-                ...(webInfo.source === 'generated'
-                  ? {
-                      actions: [{
-                        id: 'resetWebToken',
-                        label: '重置密钥',
-                        icon: 'i-lucide-key-round',
-                        color: 'neutral' as const,
-                        confirm: '重新生成 6006 登录密钥？仅对之后新开或重启的容器生效，已运行的容器不受影响。',
-                      }],
-                    }
-                  : {}),
-              } as ViewRow,
-            ]
-          : [
-              {
-                id: 'web6006',
-                cells: { item: '6006 网页访问', value: '未开放（仅回连主机）', state: '已关闭' },
-                badge: { column: 'state', text: '已关闭', color: 'neutral' as const },
-              },
-            ]),
+              secret: 'value',
+              copy: 'value',
+              ...(webInfo.source === 'generated'
+                ? {
+                    actions: [{
+                      id: 'resetWebToken',
+                      label: '重置密钥',
+                      icon: 'i-lucide-key-round',
+                      color: 'neutral' as const,
+                      confirm: `重新生成 ${AUTODL_WEB_PORT} 登录密钥？仅对之后新开或重启的容器生效，已运行的容器不受影响。`,
+                    }],
+                  }
+                : {}),
+            } as ViewRow
+          : { id: 'web6006', cells: { item: `${AUTODL_WEB_PORT} 网页`, value: '未开放', state: '' } },
       ],
     },
   ]
