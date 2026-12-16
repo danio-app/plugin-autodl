@@ -36,6 +36,10 @@ export interface PluginStateData {
   deploymentUuid?: string
   extraDeployments?: string[]
   templateHash?: string
+  /** computeRebuildHash of the deployment's template: what needs a new deployment when changed. */
+  templateRebuildHash?: string
+  /** Since when scaling up waits for the old deployment to reach 0 before a rebuild. */
+  templateWaitSince?: number
   proInstances?: string[]
   manualProInstances?: string[]
   idleSince?: number | null

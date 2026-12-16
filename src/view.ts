@@ -424,6 +424,13 @@ export function renderStatusView(opts: {
       body: `待核对操作：${pendingOps.map(o => o.id).join('、')}。请先到 AutoDL 控制台核对是否有未登记的计费实例，确认后可点下方「解除开机锁定」。`,
     })
   }
+  if (state.templateWaitSince) {
+    notices.push({
+      color: 'warning',
+      title: '弹性部署等待重建，暂不扩容',
+      body: 'GPU、地区、镜像、价格、主机地址或设备令牌改了，旧部署的容器用不了新设置。旧部署缩到 0 台后自动重建再扩容；急用可先在下方关掉旧容器。',
+    })
+  }
   if (cfg.workerWebTokenTooShort) {
     notices.push({
       color: 'warning',

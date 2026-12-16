@@ -148,6 +148,32 @@ export function computeTemplateHash(cfg: ParsedConfig, install: ParsedInstallCom
   return createHash('sha256').update(key).digest('hex').slice(0, 16)
 }
 
+/**
+ * The part of the template a container can't run without: the deployment's
+ * own settings (GPU, region, image, price, CUDA, 6006) and where and as whom
+ * it joins (host address, device token, 6006 login). A change to any of these
+ * needs a new deployment; anything else (danio version, folders, the script
+ * itself) is fine in a container started from the old command, since danio
+ * follows the host's version once joined.
+ */
+export function computeRebuildHash(cfg: ParsedConfig, install: ParsedInstallCommand, webToken: string): string {
+  const key = JSON.stringify({
+    dcList: cfg.dcList,
+    imageUuid: cfg.imageUuid,
+    gpuNames: cfg.gpuNames,
+    gpuPerContainer: cfg.gpuPerContainer,
+    maxPriceYuan: cfg.maxPriceYuan,
+    cudaMin: cfg.cudaMin,
+    cudaMax: cfg.cudaMax,
+    reuseContainer: cfg.reuseContainer,
+    exposeWeb6006: cfg.exposeWeb6006,
+    webTokenHash: webToken ? createHash('sha256').update(webToken).digest('hex').slice(0, 12) : '',
+    address: install.address,
+    tokenHash: createHash('sha256').update(install.token).digest('hex').slice(0, 12),
+  })
+  return createHash('sha256').update(key).digest('hex').slice(0, 16)
+}
+
 export async function executeElastic(opts: {
   ctx: PluginContext<AutoDLSettings>
   cfg: ParsedConfig
@@ -187,14 +213,25 @@ export async function executeElastic(opts: {
   // Never raise a lower cloud target while its containers are still shutting down.
   const cloudTarget = !isStopped && !inventory.mainDepUncertain ? dep?.replica_num : undefined
   const canShrinkInPlace = cloudTarget !== undefined && desired < cloudTarget && desired < currentReplicas
-  const templateChanged = state.templateHash && state.templateHash !== templateHash
-  if (dep && tokenPlan && templateChanged && desired > 0 && !canShrinkInPlace) {
+  const templateChanged = Boolean(state.templateHash && state.templateHash !== templateHash)
+  const rebuildHash = tokenPlan ? computeRebuildHash(cfg, tokenPlan.install, webToken) : ''
+  if (tokenPlan && !templateChanged && state.templateHash) state.templateRebuildHash = rebuildHash
+  // only the danio version, folders or script changed: keep scaling the old
+  // deployment; it is rebuilt when it is next at 0. Unknown (a deployment
+  // made before this was kept): as a full change.
+  const mustRebuild = templateChanged && (!state.templateRebuildHash || state.templateRebuildHash !== rebuildHash)
+  const rebuildNow = mustRebuild || (templateChanged && currentReplicas === 0 && !inventory.mainDepUncertain)
+  if (!mustRebuild || !dep || desired === 0) state.templateWaitSince = undefined
+  if (dep && tokenPlan && rebuildNow && desired > 0 && !canShrinkInPlace) {
     if (desired === currentReplicas && desired === cloudTarget) {
       await restorePluginPausedDevices(ctx, state, devices)
     }
     if (currentReplicas > 0 || inventory.mainDepUncertain) {
-      ctx.log.warn(`检测到模板参数变更，但旧弹性部署 (${dep.uuid}) 仍有运行中容器或状态未确认停止，暂缓重建`)
-      return { changed: false, currentReplicas, totalRunningReplicas, action: 'noop' }
+      if (!state.templateWaitSince) {
+        state.templateWaitSince = now()
+        ctx.log.warn(`检测到 GPU/地区/镜像/价格/主机地址/令牌变更，旧弹性部署 (${dep.uuid}) 还有 ${currentReplicas} 台在跑，缩到 0 后重建；在此之前不扩容`)
+      }
+      return { changed: false, currentReplicas, totalRunningReplicas, action: 'template-wait' }
     }
     const check = await verifyStopSafe({
       ctx,
@@ -371,6 +408,8 @@ export async function executeElastic(opts: {
       onCreated: (createdUuid) => {
         state.deploymentUuid = createdUuid
         state.templateHash = templateHash
+        state.templateRebuildHash = rebuildHash
+        state.templateWaitSince = undefined
       },
     })
     ctx.log(`已创建 AutoDL 弹性部署 (${uuid})：${desired} 台 ${cfg.gpuPresetName} @ ${cfg.dcList.join(',') || cfg.dataCenter}`)

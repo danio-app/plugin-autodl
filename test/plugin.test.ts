@@ -916,6 +916,32 @@ describe('recheck-053 regressions: pending remote pause, mixed elastic idle, mis
     })
   }
 
+  test('a danio-side template change keeps scaling the old deployment; a deployment-side one waits with a notice', async () => {
+    const cfg = { backend: 'elastic', manualReplicas: 1, maxPriceYuan: 10, idleShutdownMinutes: 0 } as const
+    const { rec, calls, ctx, device, autodl } = makeHarness({
+      cfg, pro: [], device: { settings: { render: true } }, applyScale: true,
+    })
+    await rec.runOnce('timer')
+    expect(calls).toEqual(['create-dep new1'])
+    autodl.listDeploymentContainers = async () => [{ uuid: 'c0', status: 'running' }]
+    const restart = (more: Record<string, unknown>) => createReconciler({
+      ctx, autodl,
+      cfg: parseConfig({ ...cfg, autodlToken: 't', autoScale: false, exposeWeb6006: false, ...more }),
+    })
+    // shared cache size: the old command still works, scale up in place
+    await restart({ sharedCacheGb: 50, manualReplicas: 3 }).runOnce('timer')
+    expect(calls).toEqual(['create-dep new1', 'scale new1 3'])
+    expect((await ctx.state.get<{ templateWaitSince?: number }>('autodl.v2'))?.templateWaitSince).toBeUndefined()
+    // the price: a new deployment is needed, scaling waits and says so
+    const priced = restart({ sharedCacheGb: 50, manualReplicas: 5, maxPriceYuan: 12 })
+    await priced.runOnce('timer')
+    expect(calls).toEqual(['create-dep new1', 'scale new1 3'])
+    expect((await ctx.state.get<{ templateWaitSince?: number }>('autodl.v2'))?.templateWaitSince).toBeGreaterThan(0)
+    const view = JSON.stringify(await priced.buildView())
+    expect(view).toContain('弹性部署等待重建')
+    expect(device.settings.render).toBe(true)
+  })
+
   test('lowering the price and target together waits for live containers before resuming after restart', async () => {
     const cfg = { backend: 'elastic', manualReplicas: 4, maxPriceYuan: 10, idleShutdownMinutes: 0 } as const
     const { rec, calls, ctx, device, autodl } = makeHarness({
