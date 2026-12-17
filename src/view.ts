@@ -389,7 +389,10 @@ export function renderStatusView(opts: {
   for (const i of runningPro) hourlyRate += hourlyPriceOf(i)
   for (const c of runningElastic) hourlyRate += hourlyPriceOf(c)
 
-  const notices: ViewNotice[] = []
+  // pin: a host from danio 1.0.0-rc.12 keeps it bottom right on every
+  // page till dropped (older hosts show it here only); the SDK's types
+  // don't know it yet
+  const notices: (ViewNotice & { pin?: string })[] = []
   if (state.paused) {
     notices.push({
       color: 'info',
@@ -447,6 +450,7 @@ export function renderStatusView(opts: {
   if (isBalanceLow(cfg, balance)) {
     notices.push({
       color: 'warning',
+      pin: 'balance',
       title: `AutoDL 余额低于下限，已暂停扩容（￥${yuan(balance!.assets)}）`,
       body: `余额低于 ￥${cfg.minBalanceYuan} 时不开新机器，已开的照常渲染；欠费会被 AutoDL 关机。充值后自动恢复。`,
     })
@@ -454,6 +458,7 @@ export function renderStatusView(opts: {
   else if (balance && Number(balance.assets ?? 0) < 20_000) {
     notices.push({
       color: 'warning',
+      pin: 'balance',
       title: `AutoDL 余额偏低（￥${yuan(balance.assets)}）`,
       body: '余额不足可能导致开机失败或运行中的实例被欠费关机，建议及时充值。',
     })
