@@ -82,17 +82,43 @@ export async function executeElastic(opts: {
   webToken: string
   now: () => number
 }): Promise<{ changed: boolean, currentReplicas: number, totalRunningReplicas: number, action: string }> {
-  const { ctx, cfg, autodl, state, inventory, devices, pendingPacks, queue, desired, decisionReason, ownedTokens, tokenPlan, webToken, now } = opts
+  const { ctx, cfg, autodl, state, inventory, devices, pendingPacks, queue, decisionReason, ownedTokens, tokenPlan, webToken, now } = opts
+  let desired = opts.desired
 
   const wsShort = ctx.workspace.id.replace(/[^a-zA-Z0-9]/g, '').slice(-6) || 'ws'
-  const depName = `danio-${tokenPlan?.tokenName || state.tokenName || 'autodl'}-${wsShort}`
+  // beside a retiring deployment of the same name, the new one is told apart
+  const depBase = `danio-${tokenPlan?.tokenName || state.tokenName || 'autodl'}-${wsShort}`
+  const depNameFor = () => state.retiringDeployments?.length ? `${depBase}-${now().toString(36).slice(-4)}` : depBase
   let dep = inventory.mainDep
   const mainDeploymentMissing = inventory.mainDepMissing
   const stopExtrasToo = decisionReason === 'manual-drain' || decisionReason === 'idle-shutdown'
+  // retiring deployments (an older danio version) go with the main pool:
+  // when it is drained, shut down for idleness or set to 0
+  const stopRetiringToo = stopExtrasToo || decisionReason === 'manual-zero'
+
+  // a retiring deployment at 0 has done its part: deleted, no longer tracked
+  for (const old of autodl.deleteDeployment ? inventory.stoppedRetiringDeps : []) {
+    try {
+      await autodl.deleteDeployment?.(old.uuid)
+    }
+    catch (err) {
+      ctx.log.warn(`删除旧版本弹性部署 (${old.uuid}) 失败，下次再试：${err instanceof Error ? err.message : String(err)}`)
+      continue
+    }
+    state.extraDeployments = (state.extraDeployments ?? []).filter(id => id !== old.uuid)
+    state.retiringDeployments = (state.retiringDeployments ?? []).filter(id => id !== old.uuid)
+    ctx.log(`旧版本弹性部署 (${old.uuid}) 已停到 0 台，已删除`)
+  }
+  // no longer among the extras (removed by hand, gone from the cloud)
+  if (state.retiringDeployments) {
+    const extras = new Set(state.extraDeployments ?? [])
+    state.retiringDeployments = state.retiringDeployments.filter(id => extras.has(id))
+    if (!state.retiringDeployments.length) state.retiringDeployments = undefined
+  }
 
   const templateHash = tokenPlan ? computeTemplateHash(cfg, tokenPlan.install, webToken) : (state.templateHash ?? '')
-  const isStopped = !dep || dep.status === 'stopped'
-  const currentReplicas = inventory.mainReplicas
+  let isStopped = !dep || dep.status === 'stopped'
+  let currentReplicas = inventory.mainReplicas
   const allExtraRunning = inventory.runningExtraDeps
   const extraRunningReplicas = inventory.extraRunningReplicas
   const totalRunningReplicas = inventory.elasticTotalRunning
@@ -112,6 +138,27 @@ export async function executeElastic(opts: {
   // deployment; it is rebuilt when it is next at 0. Unknown (a deployment
   // made before this was kept): as a full change.
   const mustRebuild = templateChanged && (!state.templateRebuildHash || state.templateRebuildHash !== rebuildHash)
+  // Only the danio version (or folders, script) changed and more machines
+  // are wanted: the old deployment would start them on the old version.
+  // It retires instead: its machines keep rendering, it never grows again,
+  // and goes when at 0; the machines wanted on top of it come from a new
+  // main deployment on the host's version.
+  if (dep && tokenPlan && templateChanged && !mustRebuild && !isStopped && !inventory.mainDepUncertain
+    && currentReplicas > 0 && desired > currentReplicas) {
+    const old = dep.uuid
+    state.extraDeployments = [...new Set([...(state.extraDeployments ?? []), old])]
+    state.retiringDeployments = [...new Set([...(state.retiringDeployments ?? []), old])]
+    state.deploymentUuid = undefined
+    state.templateHash = undefined
+    state.templateRebuildHash = undefined
+    state.templateWaitSince = undefined
+    await saveState(ctx, state)
+    ctx.log(`danio 版本或安装参数变了：旧弹性部署 (${old}) 的 ${currentReplicas} 台继续渲染、不再扩容，停到 0 后删除；新开的 ${desired - currentReplicas} 台用新部署`)
+    dep = undefined
+    isStopped = true
+    desired = desired - currentReplicas
+    currentReplicas = 0
+  }
   const rebuildNow = mustRebuild || (templateChanged && currentReplicas === 0 && !inventory.mainDepUncertain)
   if (!mustRebuild || !dep || desired === 0) state.templateWaitSince = undefined
   if (dep && tokenPlan && rebuildNow && desired > 0 && !canShrinkInPlace) {
@@ -152,7 +199,9 @@ export async function executeElastic(opts: {
   }
 
   if (desired === 0) {
-    const extraToStop = stopExtrasToo ? allExtraRunning : []
+    const extraToStop = stopExtrasToo
+      ? allExtraRunning
+      : stopRetiringToo ? inventory.runningRetiringDeps : []
     const mainNeedsStop = Boolean(dep && (currentReplicas > 0 || inventory.mainDepUncertain))
     if (!mainNeedsStop && extraToStop.length === 0) {
       // Main elastic pool is confirmed stopped; if retained manual instances remain running,
@@ -210,7 +259,7 @@ export async function executeElastic(opts: {
     else {
       ctx.notify('AutoDL 已提交缩容至 0', '队列已空闲且帧包已传完，已提交弹性部署缩容至 0 请求，待云端确认停止')
     }
-    const remainingExtra = stopExtrasToo ? 0 : extraRunningReplicas
+    const remainingExtra = stopExtrasToo ? 0 : extraRunningReplicas - (stopRetiringToo ? inventory.retiringRunningReplicas : 0)
     return {
       changed: true,
       currentReplicas: isManualDrain ? currentReplicas : 0,
@@ -278,6 +327,7 @@ export async function executeElastic(opts: {
       return { changed: false, currentReplicas, totalRunningReplicas, action: 'noop' }
     }
     const preset = resolveGpuPreset(cfg.gpuPresetName)
+    const depName = depNameFor()
     const uuid = await executeWithCreateIntent({
       ctx,
       state,

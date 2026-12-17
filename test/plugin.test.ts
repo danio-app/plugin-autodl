@@ -1010,30 +1010,76 @@ describe('recheck-053 regressions: pending remote pause, mixed elastic idle, mis
     expect(calls).toEqual(['create-dep new1'])
   })
 
-  test('a danio-side template change keeps scaling the old deployment; a deployment-side one waits with a notice', async () => {
+  test('a danio-side template change retires the old deployment for new machines; a deployment-side one waits with a notice', async () => {
     const cfg = { backend: 'elastic', manualReplicas: 1, maxPriceYuan: 10, idleShutdownMinutes: 0 } as const
-    const { rec, calls, ctx, device, autodl } = makeHarness({
+    const { rec, calls, ctx, device, autodl, deps } = makeHarness({
       cfg, pro: [], device: { settings: { render: true } }, applyScale: true,
     })
     await rec.runOnce('timer')
     expect(calls).toEqual(['create-dep new1'])
-    autodl.listDeploymentContainers = async () => [{ uuid: 'c0', status: 'running' }]
+    let live: Record<string, number> = { new1: 1 }
+    autodl.listDeploymentContainers = async (uuid: string) => Array.from({ length: live[uuid] ?? 0 }, (_, i) => ({ uuid: `${uuid}-c${i}`, status: 'running' }))
+    autodl.deleteDeployment = async (uuid: string) => {
+      calls.push(`delete-dep ${uuid}`)
+      deps.splice(deps.findIndex(d => d.uuid === uuid), 1)
+    }
     const restart = (more: Record<string, unknown>) => createReconciler({
       ctx, autodl,
       cfg: parseConfig({ ...cfg, autodlToken: 't', autoScale: false, exposeWeb6006: false, ...more }),
     })
-    // shared cache size: the old command still works, scale up in place
+    // shared cache size (as a new danio version): the old machine keeps
+    // rendering, the two more come from a new deployment, not the old one
     await restart({ sharedCacheGb: 50, manualReplicas: 3 }).runOnce('timer')
-    expect(calls).toEqual(['create-dep new1', 'scale new1 3'])
-    expect((await ctx.state.get<{ templateWaitSince?: number }>('autodl.v2'))?.templateWaitSince).toBeUndefined()
+    expect(calls).toEqual(['create-dep new1', 'create-dep new2'])
+    expect(deps.find(d => d.uuid === 'new2')?.replica_num).toBe(2)
+    expect(await ctx.state.get('autodl.v2')).toMatchObject({ deploymentUuid: 'new2', retiringDeployments: ['new1'] })
+    expect((await ctx.state.get<{ extraDeployments?: string[] }>('autodl.v2'))?.extraDeployments).toContain('new1')
+    // the target counts the old machine: nothing more is started
+    live = { new1: 1, new2: 2 }
+    await restart({ sharedCacheGb: 50, manualReplicas: 3 }).runOnce('timer')
+    expect(calls).toEqual(['create-dep new1', 'create-dep new2'])
+    // the old deployment at 0: deleted, and the new one makes up the target
+    deps.find(d => d.uuid === 'new1')!.replica_num = 0
+    live = { new2: 2 }
+    await restart({ sharedCacheGb: 50, manualReplicas: 3 }).runOnce('timer')
+    expect(calls).toEqual(['create-dep new1', 'create-dep new2', 'delete-dep new1', 'scale new2 3'])
+    const st = await ctx.state.get<{ retiringDeployments?: string[], extraDeployments?: string[] }>('autodl.v2')
+    expect(st?.retiringDeployments).toBeUndefined()
+    expect(st?.extraDeployments ?? []).not.toContain('new1')
     // the price: a new deployment is needed, scaling waits and says so
+    live = { new2: 3 }
     const priced = restart({ sharedCacheGb: 50, manualReplicas: 5, maxPriceYuan: 12 })
     await priced.runOnce('timer')
-    expect(calls).toEqual(['create-dep new1', 'scale new1 3'])
+    expect(calls).toEqual(['create-dep new1', 'create-dep new2', 'delete-dep new1', 'scale new2 3'])
     expect((await ctx.state.get<{ templateWaitSince?: number }>('autodl.v2'))?.templateWaitSince).toBeGreaterThan(0)
     const view = JSON.stringify(await priced.buildView())
     expect(view).toContain('弹性部署等待重建')
     expect(device.settings.render).toBe(true)
+  })
+
+  test('a danio-side change with no more machines wanted keeps the old deployment; set to 0, a retiring one stops too', async () => {
+    const cfg = { backend: 'elastic', manualReplicas: 2, maxPriceYuan: 10, idleShutdownMinutes: 0 } as const
+    const { rec, calls, ctx, autodl } = makeHarness({
+      cfg, pro: [], device: { settings: { render: true } }, applyScale: true,
+    })
+    await rec.runOnce('timer')
+    let live: Record<string, number> = { new1: 2 }
+    autodl.listDeploymentContainers = async (uuid: string) => Array.from({ length: live[uuid] ?? 0 }, (_, i) => ({ uuid: `${uuid}-c${i}`, status: 'running' }))
+    const restart = (more: Record<string, unknown>) => createReconciler({
+      ctx, autodl,
+      cfg: parseConfig({ ...cfg, autodlToken: 't', autoScale: false, exposeWeb6006: false, ...more }),
+    })
+    // same target: nothing to start, nothing retires
+    await restart({ sharedCacheGb: 50 }).runOnce('timer')
+    expect(calls).toEqual(['create-dep new1'])
+    expect((await ctx.state.get<{ retiringDeployments?: string[] }>('autodl.v2'))?.retiringDeployments).toBeUndefined()
+    // one more: the old two retire, one new
+    await restart({ sharedCacheGb: 50, manualReplicas: 3 }).runOnce('timer')
+    expect(calls).toEqual(['create-dep new1', 'create-dep new2'])
+    live = { new1: 2, new2: 1 }
+    // set to 0: the new pool and the retiring one both stop
+    await restart({ sharedCacheGb: 50, manualReplicas: 0 }).runOnce('timer')
+    expect(calls).toEqual(['create-dep new1', 'create-dep new2', 'scale new2 0', 'scale new1 0'])
   })
 
   test('lowering the price and target together waits for live containers before resuming after restart', async () => {

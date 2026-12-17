@@ -358,7 +358,8 @@ export function createReconciler({ ctx, cfg, autodl, now = () => Date.now() }: R
       const mainReplicas = cfg.backend === 'elastic' ? inventory.mainReplicas : inventory.autoProCapacityCount
       const effectiveRunning = inventory.proCapacityCount + inventory.mainReplicas + inventory.extraRunningReplicas
 
-      const decision = computeDesired(cfg, queue, devices, effectiveRunning, state, now(), mainReplicas)
+      const decision = computeDesired(cfg, queue, devices, effectiveRunning, state, now(), mainReplicas,
+        cfg.backend === 'elastic' ? inventory.retiringRunningReplicas : 0)
       state.idleSince = decision.idleSince
       state.lastDesired = decision.desired
 

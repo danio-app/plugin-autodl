@@ -35,6 +35,13 @@ export interface PluginStateData {
   trackedTokenIds?: string[]
   deploymentUuid?: string
   extraDeployments?: string[]
+  /**
+   * Main deployments of an older danio version, kept among extraDeployments
+   * while their machines render: never scaled up again, stopped with the
+   * main pool, deleted once at 0. New machines come from a new main
+   * deployment on the host's version.
+   */
+  retiringDeployments?: string[]
   templateHash?: string
   /** computeRebuildHash of the deployment's template: what needs a new deployment when changed. */
   templateRebuildHash?: string

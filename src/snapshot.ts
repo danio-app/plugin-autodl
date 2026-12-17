@@ -132,6 +132,11 @@ export interface CloudInventory {
   extraDeps: AutoDLDeployment[]
   runningExtraDeps: AutoDLDeployment[]
   extraRunningReplicas: number
+  /** Retiring (older version) deployments still running, and their replicas: part of the extras above. */
+  runningRetiringDeps: AutoDLDeployment[]
+  retiringRunningReplicas: number
+  /** Retiring deployments confirmed at 0: to delete. */
+  stoppedRetiringDeps: AutoDLDeployment[]
   missingDeps: string[]
   /** Owned deployments whose non-stopped status/missing replica_num/container read failure could not confirm stopped. */
   uncertainDepIds: string[]
@@ -578,6 +583,10 @@ export function summarizeCloudInventory(
   const extraDeps = managedDeps.filter(d => extraIdSet.has(d.uuid) && d.uuid !== state.deploymentUuid)
   const runningExtraDeps: AutoDLDeployment[] = []
   let extraRunningReplicas = 0
+  const retiringSet = new Set(Array.isArray(state.retiringDeployments) ? state.retiringDeployments : [])
+  const runningRetiringDeps: AutoDLDeployment[] = []
+  const stoppedRetiringDeps: AutoDLDeployment[] = []
+  let retiringRunningReplicas = 0
   const uncertainDepIds: string[] = []
   if (mainDep && mainDepUncertain) uncertainDepIds.push(mainDep.uuid)
 
@@ -587,6 +596,13 @@ export function summarizeCloudInventory(
     if (ev.effective > 0 || ev.uncertain) {
       runningExtraDeps.push(ex)
       extraRunningReplicas += ev.effective
+      if (retiringSet.has(ex.uuid)) {
+        runningRetiringDeps.push(ex)
+        retiringRunningReplicas += ev.effective
+      }
+    }
+    else if (retiringSet.has(ex.uuid)) {
+      stoppedRetiringDeps.push(ex)
     }
   }
 
@@ -619,6 +635,9 @@ export function summarizeCloudInventory(
     extraDeps,
     runningExtraDeps,
     extraRunningReplicas,
+    runningRetiringDeps,
+    retiringRunningReplicas,
+    stoppedRetiringDeps,
     missingDeps,
     uncertainDepIds,
     elasticContainersByDep: containersByDep,

@@ -23,6 +23,9 @@ export function computeDesired(
   state: PluginStateData,
   nowMs: number,
   mainReplicas = currentReplicas,
+  // machines of retiring deployments (an older danio version) still
+  // running: a manual target counts them, the main pool makes up the rest
+  retiring = 0,
 ): ScaleDecision {
   if (state.draining) {
     return { op: 'drain', desired: 0, idleSince: null, reason: 'manual-drain' }
@@ -37,8 +40,8 @@ export function computeDesired(
   const unseen = !hasWork && queue.truncated === true
 
   if (cfg.mode === 'manual') {
-    const manualTarget = Math.max(0, cfg.replicas)
-    if (manualTarget === 0) return { op: 'scale', desired: 0, idleSince: null, reason: 'manual-zero' }
+    const manualTarget = Math.max(0, cfg.replicas - Math.max(0, retiring))
+    if (cfg.replicas <= 0) return { op: 'scale', desired: 0, idleSince: null, reason: 'manual-zero' }
     if (!cfg.autoScaleDown) return { op: 'scale', desired: manualTarget, idleSince: null, reason: 'manual-target' }
     if (hasWork) return { op: 'scale', desired: manualTarget, idleSince: null, reason: 'manual-active' }
     if (unseen) return { op: 'scale', desired: manualTarget, idleSince: null, reason: 'queue-incomplete' }
