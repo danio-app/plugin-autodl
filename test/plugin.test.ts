@@ -219,6 +219,7 @@ describe('token diagnostics, scaler lifecycle, view, actions & frame-pack guard'
       workspace: { id: '01950000-0000-7000-8000-000000000001', name: 'SIKCloud', addresses: ['https://abc.relay.danio.app:7422'] },
       api: {
         get: async (p) => {
+          if (p.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
           if (p.startsWith('/api/v1/jobs?')) return { items: [{ job: { id: 'j1' }, total: 10, frames: 10, render: { state: 'done' } }] }
           if (p === '/api/v1/jobs/j1') {
             return {
@@ -309,6 +310,7 @@ describe('token diagnostics, scaler lifecycle, view, actions & frame-pack guard'
       workspace: { id: 'ws-1', name: 'SIKCloud', addresses: ['https://abc.relay.danio.app:7422'] },
       api: {
         get: async (p) => {
+          if (p.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
           if (p.startsWith('/api/v1/jobs')) return { items: [] }
           if (p === '/api/v1/devices') return []
           if (p === '/api/v1/tokens') return [{ id: 'tok-1', name: 'autodl', kind: 'device', access: 'none', multi: true, kept: true, revoked: false }]
@@ -419,12 +421,15 @@ describe('token diagnostics, scaler lifecycle, view, actions & frame-pack guard'
     expect(q.recentJobIds).toEqual(['j1', 'c1'])
 
     const fp = await inspectPendingFramePacks({
-      get: async () => ({
+      get: async (path: string) => {
+        if (path.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
+        return {
         framePacks: [
           { device: 'dev-1', state: 'uploading', size: 2000, sent: 500 },
           { device: 'dev-other', state: 'uploading', size: 3000, sent: 100 },
         ],
-      }),
+        }
+      },
     } as any, ['dev-1'], ['j1'])
     expect(fp.count).toBe(1)
 
@@ -467,6 +472,7 @@ describe('token diagnostics, scaler lifecycle, view, actions & frame-pack guard'
     const ctx = createMockContext<AutoDLSettings>({
       api: {
         get: async (path) => {
+          if (path.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
           if (path === '/api/v1/tokens') {
             return [{ id: 'tok-v', name: 'autodl', kind: 'device', access: 'viewer', render: true, multi: true, kept: true, revoked: false }]
           }
@@ -561,6 +567,7 @@ describe('token diagnostics, scaler lifecycle, view, actions & frame-pack guard'
       state: { 'autodl.v2': { tokenId: 'tok-1', tokenName: 'autodl', proInstances: pro64.slice(0, 64).map(p => p.uuid) } },
       api: {
         get: async (p) => {
+          if (p.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
           if (p === '/api/v1/tokens') return [{ id: 'tok-1', name: 'autodl', kind: 'device', access: 'viewer', multi: true, kept: true, revoked: false }]
           if (p === '/api/v1/tokens/tok-1/install') return { token: { id: 'tok-1', name: 'autodl' }, secret: 'dnt1.ws.tok', install: [{ address: 'https://studio.danio.example', linux: 'curl -fsSL https://studio.danio.example/install.sh | sh -s -- -e https://studio.danio.example -t dnt1.ws.tok' }] }
           if (p.startsWith('/api/v1/jobs?')) return { items: [] }
@@ -607,6 +614,7 @@ describe('token diagnostics, scaler lifecycle, view, actions & frame-pack guard'
       state: { 'autodl.v2': { tokenId: 'tok-1', tokenName: 'autodl', proInstances: [] } },
       api: {
         get: async (p) => {
+          if (p.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
           if (p === '/api/v1/tokens') return [{ id: 'tok-1', name: 'autodl', kind: 'device', access: 'viewer', multi: true, kept: true, revoked: false }]
           if (p === '/api/v1/tokens/tok-1/install') return { token: { id: 'tok-1', name: 'autodl' }, secret: 'dnt1.ws.tok', install: [{ address: 'https://studio.danio.example', linux: 'curl -fsSL https://studio.danio.example/install.sh | sh -s -- -e https://studio.danio.example -t dnt1.ws.tok' }] }
           if (p.startsWith('/api/v1/jobs?')) return { items: [] }
@@ -667,6 +675,7 @@ describe('token diagnostics, scaler lifecycle, view, actions & frame-pack guard'
       state: { 'autodl.v2': { tokenId: 'tok-1', tokenName: 'autodl', proInstances: [] } },
       api: {
         get: async (p) => {
+          if (p.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
           if (p === '/api/v1/tokens') return [{ id: 'tok-1', name: 'autodl', kind: 'device', access: 'viewer', multi: true, kept: true, revoked: false }]
           if (p === '/api/v1/tokens/tok-1/install') return { token: { id: 'tok-1', name: 'autodl' }, secret: 'dnt1.ws.tok', install: [{ address: 'https://studio.danio.example', linux: 'curl -fsSL https://studio.danio.example/install.sh | sh -s -- -e https://studio.danio.example -t dnt1.ws.tok' }] }
           if (p.startsWith('/api/v1/jobs?')) return { items: [] }
@@ -700,6 +709,7 @@ describe('token diagnostics, scaler lifecycle, view, actions & frame-pack guard'
       state: { 'autodl.v2': { tokenId: 'tok-1', tokenName: 'autodl', proInstances: [], extraDeployments: ['dep-x'] } },
       api: {
         get: async (p) => {
+          if (p.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
           if (p === '/api/v1/tokens') return [{ id: 'tok-1', name: 'autodl', kind: 'device', access: 'viewer', multi: true, kept: true, revoked: false }]
           if (p === '/api/v1/tokens/tok-1/install') return { token: { id: 'tok-1', name: 'autodl' }, secret: 'dnt1.ws.tok', install: [{ address: 'https://studio.danio.example', linux: 'curl -fsSL https://studio.danio.example/install.sh | sh -s -- -e https://studio.danio.example -t dnt1.ws.tok' }] }
           if (p.startsWith('/api/v1/jobs?')) return { items: [] }
@@ -752,6 +762,7 @@ describe('token diagnostics, scaler lifecycle, view, actions & frame-pack guard'
         state: { 'autodl.v2': { tokenId: 'tok-1', tokenName: 'autodl', proInstances: ['p-1'], draining: true } },
         api: {
           get: async (p) => {
+            if (p.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
             if (p.startsWith('/api/v1/jobs?')) return { items: [] }
             if (p === '/api/v1/devices') return []
             return []
@@ -775,6 +786,7 @@ describe('token diagnostics, scaler lifecycle, view, actions & frame-pack guard'
         state: { 'autodl.v2': { tokenId: 'tok-1', tokenName: 'autodl', proInstances: ['p-stop'] } },
         api: {
           get: async (p) => {
+            if (p.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
             if (p === '/api/v1/tokens') return [{ id: 'tok-1', name: 'autodl', kind: 'device', access: 'viewer', multi: true, kept: true, revoked: false }]
             if (p === '/api/v1/tokens/tok-1/install') return { token: { id: 'tok-1', name: 'autodl' }, secret: 'dnt1.ws.tok', install: [{ address: 'https://studio.danio.example', linux: 'curl -fsSL https://studio.danio.example/install.sh | sh -s -- -e https://studio.danio.example -t dnt1.ws.tok' }] }
             if (p.startsWith('/api/v1/jobs?')) return { items: [{ job: { id: 'j1' }, render: { state: 'done' } }] }
@@ -803,6 +815,7 @@ describe('token diagnostics, scaler lifecycle, view, actions & frame-pack guard'
         state: { 'autodl.v2': { tokenId: 'tok-1', tokenName: 'autodl', proInstances: ['p', 'q'] } },
         api: {
           get: async (p) => {
+            if (p.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
             if (p === '/api/v1/tokens') return [{ id: 'tok-1', name: 'autodl', kind: 'device', access: 'viewer', multi: true, kept: true, revoked: false }]
             if (p === '/api/v1/tokens/tok-1/install') return { token: { id: 'tok-1', name: 'autodl' }, secret: 'dnt1.ws.tok', install: [{ address: 'https://studio.danio.example', linux: 'curl -fsSL https://studio.danio.example/install.sh | sh -s -- -e https://studio.danio.example -t dnt1.ws.tok' }] }
             if (p.startsWith('/api/v1/jobs?')) return { items: [] }
@@ -832,6 +845,7 @@ describe('token diagnostics, scaler lifecycle, view, actions & frame-pack guard'
         state: { 'autodl.v2': { tokenId: 'tok-1', tokenName: 'autodl', deploymentUuid: 'x' } },
         api: {
           get: async (p) => {
+            if (p.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
             if (p === '/api/v1/tokens') return [{ id: 'tok-1', name: 'autodl', kind: 'device', access: 'viewer', multi: true, kept: true, revoked: false }]
             if (p === '/api/v1/tokens/tok-1/install') return { token: { id: 'tok-1', name: 'autodl' }, secret: 'dnt1.ws.tok', install: [{ address: 'https://studio.danio.example', linux: 'curl -fsSL https://studio.danio.example/install.sh | sh -s -- -e https://studio.danio.example -t dnt1.ws.tok' }] }
             if (p.startsWith('/api/v1/jobs?')) return { items: [] }
@@ -863,7 +877,7 @@ describe('token diagnostics, scaler lifecycle, view, actions & frame-pack guard'
       },
     } as any)
     expect(qTrunc.truncated).toBe(true)
-    const fpTrunc = await inspectPendingFramePacks({ get: async () => ({ framePacks: [] }) } as any, ['dev-1'], ['j-1'], qTrunc.truncated)
+    const fpTrunc = await inspectPendingFramePacks({ get: async (path: string) => { if (path.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found'); return { framePacks: [] } } } as any, ['dev-1'], ['j-1'], qTrunc.truncated)
     expect(fpTrunc.incomplete).toBe(true)
   })
 })
@@ -894,6 +908,7 @@ describe('recheck-053 regressions: pending remote pause, mixed elastic idle, mis
       state: { 'autodl.v2': { tokenId: 'tok-1', tokenName: 'autodl', proInstances: pro.map(i => i.uuid), ...(opts.state ?? {}) } },
       api: {
         get: async (p) => {
+          if (p.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
           if (p === '/api/v1/tokens') return [{ id: 'tok-1', name: 'autodl', kind: 'device', access: 'viewer', multi: true, kept: true, revoked: false }]
           if (p === '/api/v1/tokens/tok-1/install') {
             return {
@@ -1214,6 +1229,7 @@ describe('recheck-053 regressions: pending remote pause, mixed elastic idle, mis
       state: { 'autodl.v2': { tokenId: 'tok-1', tokenName: 'autodl', proInstances: [] } },
       api: {
         get: async (p) => {
+          if (p.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
           if (p === '/api/v1/tokens') return [{ id: 'tok-1', name: 'autodl', kind: 'device', access: 'viewer', multi: true, kept: true, revoked: false }]
           if (p === '/api/v1/tokens/tok-1/install') return { token: { id: 'tok-1', name: 'autodl' }, secret: 'dnt1.ws.tok', install: [{ address: 'https://studio.danio.example', linux: 'curl -fsSL https://studio.danio.example/install.sh | sh -s -- -e https://studio.danio.example -t dnt1.ws.tok' }] }
           if (p.startsWith('/api/v1/jobs?')) return { items: [] }
@@ -1505,6 +1521,7 @@ describe('recheck-053 regressions: pending remote pause, mixed elastic idle, mis
           state: { 'autodl.v2': { tokenId: 't-old', tokenName: 'old-autodl', proInstances: ['p'] } },
           api: {
             get: async (p) => {
+              if (p.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
               if (p === '/api/v1/tokens') return switched ? (auto ? [newTok] : [oldTok, newTok]) : [oldTok]
               if (p === '/api/v1/tokens/t-old/install') {
                 return { token: oldTok, secret: 'dnt1.ws.old', install: [{ address: 'https://studio.example', linux: 'curl -fsSL https://studio.example/install.sh | sh -s -- -e https://studio.example -t dnt1.ws.old' }] }
@@ -1677,6 +1694,7 @@ describe('recheck-053 regressions: pending remote pause, mixed elastic idle, mis
           state: { 'autodl.v2': { tokenId: 'tok-1', tokenName: 'autodl', proInstances: [], ...(extra ? { extraDeployments: ['x'] } : { deploymentUuid: 'x' }) } },
           api: {
             get: async (p) => {
+              if (p.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
               if (p.startsWith('/api/v1/jobs?')) return { items: [] }
               if (p === '/api/v1/devices') return []
               if (p === '/api/v1/tokens') return [{ id: 'tok-1', name: 'autodl', kind: 'device', access: 'viewer', multi: true, kept: true, revoked: false }]
@@ -1725,6 +1743,7 @@ describe('recheck-053 regressions: pending remote pause, mixed elastic idle, mis
         state: { 'autodl.v2': { tokenId: 'tok-1', tokenName: 'autodl', proInstances: [], deploymentUuid: 'x', templateHash: 'old-hash' } },
         api: {
           get: async (p) => {
+            if (p.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
             if (p.startsWith('/api/v1/jobs?')) return { items: [{ job: { id: 'j1' }, render: { state: 'done' } }] }
             if (p === '/api/v1/jobs/j1') return { framePacks: [{ jobId: 'j1', device: 'd1', state: packState, size: 100, sent: 10 }] }
             if (p === '/api/v1/devices') return [{ id: 'd1', name: 'x', online: true, tokenId: 'tok-1', working: null, settings: { render: true } }]
@@ -1832,6 +1851,7 @@ describe('recheck-053 regressions: pending remote pause, mixed elastic idle, mis
       state: { 'autodl.v2': { tokenId: 'tok-1', tokenName: 'autodl', proInstances: [], deploymentUuid: 'x', extraDeployments: ['extra'] } },
       api: {
         get: async (p) => {
+          if (p.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
           if (p.startsWith('/api/v1/jobs?')) return { items: [] }
           if (p === '/api/v1/devices') return [retainedDev, userPaused]
           if (p === '/api/v1/tokens') return [{ id: 'tok-1', name: 'autodl', kind: 'device', access: 'viewer', multi: true, kept: true, revoked: false }]
@@ -1879,6 +1899,7 @@ describe('recheck-053 regressions: pending remote pause, mixed elastic idle, mis
       state: { 'autodl.v2': { tokenId: 't1', tokenName: 't1', proInstances: ['p1'] } },
       api: {
         get: async (p) => {
+          if (p.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
           if (p === '/api/v1/tokens') return [tok1, tok2]
           if (p === '/api/v1/tokens/t1/install') return { token: tok1, secret: 'dnt1.ws.1', install: [{ address: 'https://studio.example', linux: 'curl -fsSL https://studio.example/install.sh | sh -s -- -e https://studio.example -t dnt1.ws.1' }] }
           if (p === '/api/v1/tokens/t2/install') return { token: tok2, secret: 'dnt1.ws.2', install: [{ address: 'https://studio.example', linux: 'curl -fsSL https://studio.example/install.sh | sh -s -- -e https://studio.example -t dnt1.ws.2' }] }
@@ -2039,6 +2060,7 @@ describe('chunk-aware autoscaling & elastic 6006 protocol (v0.6.6)', () => {
     const ctx = createMockContext<AutoDLSettings>({
       api: {
         get: async (p) => {
+          if (p.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
           if (p.startsWith('/api/v1/jobs?')) {
             return {
               items: [{
@@ -2173,6 +2195,7 @@ describe('chunk-aware autoscaling & elastic 6006 protocol (v0.6.6)', () => {
     const ctx = createMockContext<AutoDLSettings>({
       api: {
         get: async (p) => {
+          if (p.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
           if (p.startsWith('/api/v1/jobs?')) {
             return {
               items: [{
@@ -2364,6 +2387,7 @@ describe('chunk-aware autoscaling & elastic 6006 protocol (v0.6.6)', () => {
       state: { 'autodl.v2': { tokenId: 'tok-1', tokenName: 'autodl', deploymentUuid: 'dep-live', workerWebToken: 'A'.repeat(32) } },
       api: {
         get: async (p) => {
+          if (p.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
           if (p.startsWith('/api/v1/jobs?')) return { items: [] }
           if (p === '/api/v1/tokens') return [{ id: 'tok-1', name: 'autodl', kind: 'device', access: 'viewer', multi: true, kept: true }]
           if (p === '/api/v1/tokens/tok-1/install') {
@@ -2497,6 +2521,7 @@ describe('chunk-aware autoscaling & elastic 6006 protocol (v0.6.6)', () => {
       state: { 'autodl.v2': { tokenId: 'tok-1', tokenName: 'autodl', pluginPausedDeviceIds: ['dev-off-1'] } },
       api: {
         get: async (p) => {
+          if (p.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
           if (p.startsWith('/api/v1/jobs?')) return { items: pendingPacksList.length > 0 ? [{ job: { id: 'j1' }, render: { state: 'done' } }] : [] }
           if (p === '/api/v1/jobs/j1') return { chunks: [], framePacks: pendingPacksList }
           if (p === '/api/v1/tokens') return [{ id: 'tok-1', name: 'autodl', kind: 'device', access: 'viewer', multi: true, kept: true }]
@@ -2607,6 +2632,7 @@ describe('chunk-aware autoscaling & elastic 6006 protocol (v0.6.6)', () => {
       state: { 'autodl.v2': { tokenId: 'tok-1', tokenName: 'autodl', deploymentUuid: 'dep-main' } },
       api: {
         get: async (p) => {
+          if (p.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
           if (p.startsWith('/api/v1/jobs?')) {
             return { items: [{ job: { id: 'j1', name: 'shot1', settings: { chunkSize: 10 } }, render: { state: 'running' }, total: 40, frames: 20 }] }
           }
@@ -2744,6 +2770,7 @@ describe('chunk-aware autoscaling & elastic 6006 protocol (v0.6.6)', () => {
       state: { 'autodl.v2': { tokenId: 'tok-1', tokenName: 'autodl', deploymentUuid: 'dep-main' } },
       api: {
         get: async (p) => {
+          if (p.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
           if (p.startsWith('/api/v1/jobs?')) return { items: [{ job: { id: 'j1', settings: { chunkSize: 10 } }, render: { state: 'running' }, total: 40, frames: 0 }] }
           if (p === '/api/v1/jobs/j1') return { chunks: [{ index: 0, state: 'pending', count: 10, done: 0 }], framePacks: [] }
           if (p === '/api/v1/tokens') return [{ id: 'tok-1', name: 'autodl', kind: 'device', access: 'viewer', multi: true, kept: true }]
@@ -2979,6 +3006,7 @@ describe('chunk-aware autoscaling & elastic 6006 protocol (v0.6.6)', () => {
       }),
       api: {
         get: async (p: string) => {
+          if (p.startsWith('/api/v1/frame-packs?')) throw new Error('404 page not found')
           if (p.startsWith('/api/v1/jobs?')) return { items: [{ job: { id: 'j1', settings: { chunkSize: 1 } }, render: { state: 'rendering', done: 2, total: 20 } }] }
           if (p === '/api/v1/jobs/j1') return { chunks: [{ state: 'running', assignee: 'dev-ok-1' }, { state: 'running', assignee: 'dev-ok-2' }, { state: 'pending' }, { state: 'pending' }], framePacks: [] }
           if (p === '/api/v1/devices') return devicesList

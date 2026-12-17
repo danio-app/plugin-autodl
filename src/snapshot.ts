@@ -378,23 +378,31 @@ export async function inspectPendingFramePacks(
     return { count: 0, totalBytes: 0, sentBytes: 0, packs: [], incomplete: Boolean(queueTruncated) }
   }
   const idSet = new Set(deviceIds)
+  // Not known whether a device still has packs to send: it isn't shut down
+  // this round.
+  const unknown: PendingFramePacks = { count: 0, totalBytes: 0, sentBytes: 0, packs: [], incomplete: true }
   // A host that lists them answers for every task at once, done, shots and
   // the trash included: no task list needed.
   try {
     const unsent = await api.get<FramePack[]>(`/api/v1/frame-packs?devices=${deviceIds.map(encodeURIComponent).join(',')}`)
-    if (Array.isArray(unsent)) {
-      const packs = unsent.filter(fp => fp && idSet.has(fp.device) && isUnsent(fp.state))
-      return {
-        count: packs.length,
-        totalBytes: packs.reduce((n, fp) => n + Number(fp.size ?? 0), 0),
-        sentBytes: packs.reduce((n, fp) => n + Number(fp.sent ?? 0), 0),
-        packs,
-        incomplete: false,
-      }
+    // only packs not sent, each of a device: anything else isn't this list
+    if (!Array.isArray(unsent) || unsent.some(fp => !fp || typeof fp.device !== 'string' || !fp.device || !isUnsent(fp.state))) {
+      return unknown
+    }
+    const packs = unsent.filter(fp => idSet.has(fp.device))
+    return {
+      count: packs.length,
+      totalBytes: packs.reduce((n, fp) => n + Number(fp.size ?? 0), 0),
+      sentBytes: packs.reduce((n, fp) => n + Number(fp.sent ?? 0), 0),
+      packs,
+      incomplete: false,
     }
   }
-  catch {
-    // an older host: read from each task's details below
+  catch (err) {
+    // Only a host without the list (its answer: 404, the status first in
+    // the message) is read the old way; any other failure, a timeout, a
+    // 500, isn't knowing. The old way can't see the trash's packs.
+    if (!(err instanceof Error && /^404(\s|$)/.test(err.message))) return unknown
   }
   if (!recentJobIds.length) {
     return { count: 0, totalBytes: 0, sentBytes: 0, packs: [], incomplete: Boolean(queueTruncated) }

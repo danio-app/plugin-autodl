@@ -17,7 +17,7 @@ export interface ScaleDecision {
 
 export function computeDesired(
   cfg: ParsedConfig,
-  queue: Pick<QueueSnapshot, 'activeJobs' | 'remainingFrames' | 'demandReplicas'>,
+  queue: Pick<QueueSnapshot, 'activeJobs' | 'remainingFrames' | 'demandReplicas'> & { truncated?: boolean },
   devices: Pick<ManagedDevices, 'busy' | 'online'>,
   currentReplicas: number,
   state: PluginStateData,
@@ -32,12 +32,16 @@ export function computeDesired(
     ? Math.max(0, Math.trunc(queue.demandReplicas))
     : undefined
   const hasWork = devices.busy.length > 0 || (knownDemand !== undefined ? knownDemand > 0 : queue.activeJobs > 0)
+  // The task list wasn't read to its end and showed nothing to render: a
+  // task further on may be waiting. Not idle: its time doesn't run.
+  const unseen = !hasWork && queue.truncated === true
 
   if (cfg.mode === 'manual') {
     const manualTarget = Math.max(0, cfg.replicas)
     if (manualTarget === 0) return { op: 'scale', desired: 0, idleSince: null, reason: 'manual-zero' }
     if (!cfg.autoScaleDown) return { op: 'scale', desired: manualTarget, idleSince: null, reason: 'manual-target' }
     if (hasWork) return { op: 'scale', desired: manualTarget, idleSince: null, reason: 'manual-active' }
+    if (unseen) return { op: 'scale', desired: manualTarget, idleSince: null, reason: 'queue-incomplete' }
     const idleSince = state.idleSince ?? nowMs
     if ((nowMs - idleSince) >= cfg.idleShutdownMinutes * 60_000) {
       return { op: 'drain', desired: 0, idleSince, reason: 'idle-shutdown' }
@@ -50,6 +54,7 @@ export function computeDesired(
     // only drain all running instances after idleShutdownMinutes if autoScaleDown is enabled.
     if (currentReplicas === 0) return { op: 'hold', desired: 0, idleSince: null, reason: 'auto-cap-zero' }
     if (hasWork || !cfg.autoScaleDown) return { op: 'hold', desired: mainReplicas, idleSince: null, reason: 'auto-cap-hold' }
+    if (unseen) return { op: 'hold', desired: mainReplicas, idleSince: null, reason: 'queue-incomplete' }
     const idleSince = state.idleSince ?? nowMs
     if ((nowMs - idleSince) >= cfg.idleShutdownMinutes * 60_000) {
       return { op: 'drain', desired: 0, idleSince, reason: 'idle-shutdown' }
@@ -76,6 +81,7 @@ export function computeDesired(
   }
   if (!cfg.autoScaleDown) return { op: 'hold', desired: mainReplicas, idleSince: null, reason: 'auto-hold' }
   if (currentReplicas === 0) return { op: 'hold', desired: 0, idleSince: null, reason: 'auto-idle-zero' }
+  if (unseen) return { op: 'hold', desired: mainReplicas, idleSince: null, reason: 'queue-incomplete' }
   const idleSince = state.idleSince ?? nowMs
   if ((nowMs - idleSince) >= cfg.idleShutdownMinutes * 60_000) {
     return { op: 'drain', desired: 0, idleSince, reason: 'idle-shutdown' }
