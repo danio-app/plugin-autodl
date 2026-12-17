@@ -22,6 +22,8 @@ Requires `danio >= v0.1.2-rc.9`.
 - **Zero-config AutoDL mounts**: automatically configures `/root/autodl-tmp` for cache/work and `/root/autodl-fs` for shared cache (with optional GB cap).
 - **Shared danio download**: the first machine of a danio version keeps it in `/root/autodl-fs/danio-bin/<version>/`; the region's other machines copy it, checked against the official checksum (newest three versions kept).
 - **Balance floor**: autoscaling starts no new machines while the AutoDL balance is under the floor (default ¥20); running ones go on.
+- **Stopped and released machines told to danio**: when a Pro instance stops (kept disk) or is released, or an elastic container is stopped by AutoDL (out of credit), the plugin tells danio (`POST /api/v1/devices/{id}/gone`, danio after 0.1.2-rc.13), so its shots are let go at once instead of after their leases run out; the queue is read again before deciding how many machines to start. Each device is told once per stop.
+- **Recovery after recharging**: containers stopped by AutoDL no longer count as running machines. When all of a deployment's containers were stopped, it is set to 0 and opened again once the balance is back above the floor and shots wait.
 - **Quiet event handling**: frequent events (shots done, devices joining) fold into one reconcile every 20 s; new work and a busy queue still act at once.
 
 ## Development

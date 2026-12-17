@@ -33,6 +33,7 @@ import {
   type QueueSnapshot,
   type TokenPlan,
 } from './snapshot.ts'
+import { reportGoneDevices } from './gone.ts'
 import {
   ensureWorkerWebToken,
   generateWorkerWebToken,
@@ -257,7 +258,7 @@ export function createReconciler({ ctx, cfg, autodl, now = () => Date.now() }: R
         manualProInstances: [...(state.manualProInstances ?? [])],
         extraDeployments: [...(state.extraDeployments ?? [])],
       }
-      const queue = await inspectQueue(ctx.api)
+      let queue = await inspectQueue(ctx.api)
 
       if (state.paused && !state.draining) {
         await buildView()
@@ -285,6 +286,7 @@ export function createReconciler({ ctx, cfg, autodl, now = () => Date.now() }: R
 
         const webInfo = await resolveWebToken(state)
         const inventory = await fetchCloudInventory(autodl, state, { pro: hasPro, elastic: hasElastic, failSoft: false })
+        await reportGoneDevices({ ctx, state, inventory, devices, now: now() })
         const allStoppedOnCloud = isAllStoppedOnCloud(inventory)
 
         if (allStoppedOnCloud) {
@@ -326,25 +328,39 @@ export function createReconciler({ ctx, cfg, autodl, now = () => Date.now() }: R
       }
 
       const activeTokens = ownedTokenIds(state)
-      const devices = await inspectManagedDevices(ctx.api, activeTokens)
+      let devices = await inspectManagedDevices(ctx.api, activeTokens)
       const detailCache = new Map<string, JobDetail>()
-      if (queue.activeJobs > 0) {
-        queue.demandReplicas = await inspectQueueDemand(ctx.api, queue, devices.all.map(d => d.id), detailCache, Math.max(cfg.replicas, 20))
-          .catch(() => undefined)
+      const readDemand = async () => {
+        if (queue.activeJobs > 0) {
+          queue.demandReplicas = await inspectQueueDemand(ctx.api, queue, devices.all.map(d => d.id), detailCache, Math.max(cfg.replicas, 20))
+            .catch(() => undefined)
+        }
+        else {
+          queue.demandReplicas = 0
+        }
+        return devices.all.length > 0
+          ? await inspectPendingFramePacks(ctx.api, devices.all.map(d => d.id), queue.recentJobIds, queue.truncated, detailCache)
+          : { count: 0, totalBytes: 0, sentBytes: 0, packs: [], incomplete: Boolean(queue.truncated) }
       }
-      else {
-        queue.demandReplicas = 0
-      }
-      const pendingPacks = devices.all.length > 0
-        ? await inspectPendingFramePacks(ctx.api, devices.all.map(d => d.id), queue.recentJobIds, queue.truncated, detailCache)
-        : { count: 0, totalBytes: 0, sentBytes: 0, packs: [], incomplete: Boolean(queue.truncated) }
-      const prefetched = { queue, devices, pendingPacks }
+      let pendingPacks = await readDemand()
+      let prefetched = { queue, devices, pendingPacks }
 
       // Inspect both backends whenever either holds tracked resources so cross-backend
       // idle shutdown and opt-in Pro auto-release see the complete fleet.
       const needElastic = hasElastic || (cfg.backend === 'elastic' && (queue.activeJobs > 0 || cfg.replicas > 0))
       const needPro = hasPro || (cfg.backend === 'pro' && (queue.activeJobs > 0 || cfg.replicas > 0))
       const inventory = await fetchCloudInventory(autodl, state, { pro: needPro, elastic: needElastic, failSoft: false })
+
+      // machines stopped or released: danio lets their shots go now, and
+      // what it let go is read back as waiting before deciding how many
+      const gone = await reportGoneDevices({ ctx, state, inventory, devices, now: now() })
+      if (gone.letGo > 0) {
+        queue = await inspectQueue(ctx.api)
+        devices = await inspectManagedDevices(ctx.api, activeTokens)
+        detailCache.clear()
+        pendingPacks = await readDemand()
+        prefetched = { queue, devices, pendingPacks }
+      }
 
       if (hasElastic && cfg.autoBlacklistUnhealthy) {
         await executeAutoBlacklistUnhealthy({ ctx, cfg, autodl, state, inventory, devices, now })

@@ -60,6 +60,12 @@ export interface PluginStateData {
   drainSentAt?: Record<string, number>
   /** Device IDs that had render=true before the plugin paused them during auto-pool scale-down (safe to restore once stopped). */
   pluginPausedDeviceIds?: string[]
+  /**
+   * Devices whose machine was told to danio as gone (POST devices/{id}/gone),
+   * with the disk said: told once per stop or release, forgotten once the
+   * device is online again.
+   */
+  goneReported?: Record<string, 'kept' | 'lost'>
   /** Unhealthy elastic container sighting counters for automatic 24h host blacklisting. */
   containerFailCounts?: Record<string, ContainerFailTrack>
   /** Container UUIDs whose hosts were blacklisted (timestamp ms, pruned after 24h) for dedupe & rate limiting. */

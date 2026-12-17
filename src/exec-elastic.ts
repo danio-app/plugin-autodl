@@ -388,7 +388,9 @@ export async function executeElastic(opts: {
       ctx.log.warn(`弹性部署部分缩容前安全复核未通过（${check.reason}），暂缓缩容至 ${desired} 台`)
       return { changed: partial.stopped > 0, currentReplicas: nextCurrent, totalRunningReplicas: nextTotal, action: partial.stopped > 0 ? 'scaled-down' : check.action }
     }
-    await autodl.setDeploymentReplicas(dep.uuid, desired)
+    // dead containers keep their slots: the target counts them, or the
+    // cloud would stop running ones to fit
+    await autodl.setDeploymentReplicas(dep.uuid, desired + inventory.mainDeadSlots)
     ctx.log(`AutoDL 弹性部署 (${dep.uuid}) 已缩容：${nextCurrent} → ${desired} 台`)
     ctx.notify('AutoDL 已调整台数', `弹性部署已从 ${currentReplicas} 台缩容至 ${desired} 台`)
     return { changed: true, currentReplicas: desired, totalRunningReplicas: desired + extraRunningReplicas, action: 'scaled-down' }
@@ -405,6 +407,14 @@ export async function executeElastic(opts: {
     const toEnable = pausedForTail ? devices.online.filter(d => !pausedForTail.has(d.id)) : devices.online
     if (toEnable.length > 0) await setDevicesRender(ctx, toEnable, true)
     if (!pausedForTail) state.pluginPausedDeviceIds = undefined
+  }
+  // its containers all stopped by AutoDL (out of credit) while their slots
+  // stay: setting the replicas again starts none. To 0 first; the next
+  // round opens them again as for a deployment at 0.
+  if (dep && !isStopped && currentReplicas === 0 && inventory.mainDeadSlots > 0 && desired > 0) {
+    await autodl.setDeploymentReplicas(dep.uuid, 0)
+    ctx.log(`弹性部署 (${dep.uuid}) 的 ${inventory.mainDeadSlots} 台容器已被 AutoDL 关机（如欠费），先缩到 0，下一轮按需重开 ${desired} 台`)
+    return { changed: true, currentReplicas: 0, totalRunningReplicas, action: 'scaled-down' }
   }
   if (desired === currentReplicas && dep && !isStopped) {
     return { changed: false, currentReplicas, totalRunningReplicas, action: 'noop' }
@@ -461,7 +471,9 @@ export async function executeElastic(opts: {
     return { changed: true, currentReplicas: desired, totalRunningReplicas: desired + extraRunningReplicas, action: 'created' }
   }
 
-  await autodl.setDeploymentReplicas(dep.uuid, desired)
+  // dead containers keep their slots (some machines still running): the
+  // target counts them, or the cloud would stop running ones to fit
+  await autodl.setDeploymentReplicas(dep.uuid, desired + inventory.mainDeadSlots)
   ctx.log(`AutoDL 弹性部署 (${dep.uuid}) 已扩容：${currentReplicas} → ${desired} 台`)
   ctx.notify('AutoDL 已扩容', `弹性部署：${currentReplicas} → ${desired} 台 ${cfg.gpuPresetName}（${cfg.dataCenter}）`)
   return { changed: true, currentReplicas: desired, totalRunningReplicas: desired + extraRunningReplicas, action: 'scaled-up' }
