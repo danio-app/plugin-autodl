@@ -10,7 +10,7 @@ import { resolveGpuPreset, type AutoDLSettings, type ParsedConfig } from './conf
 import { setDevicesRender, verifyStopSafe } from './safety.ts'
 import { deviceMatchesCloudId, type CloudInventory, type ManagedDevices, type PendingFramePacks, type QueueSnapshot, type TokenPlan } from './snapshot.ts'
 import { executeWithCreateIntent, pendingOpsForBackend, saveState, type ContainerFailTrack, type PluginStateData } from './state.ts'
-import { DRAIN_RETRY_COOLDOWN_MS, effectiveMaxPriceYuan, recordPluginPaused, restorePluginPausedDevices } from './exec-common.ts'
+import { canStopSomeIdleOnDrain, DRAIN_RETRY_COOLDOWN_MS, effectiveMaxPriceYuan, recordPluginPaused, restorePluginPausedDevices, stopDrainedIdleTargets } from './exec-common.ts'
 
 export function computeTemplateHash(cfg: ParsedConfig, install: ParsedInstallCommand, webToken: string): string {
   const key = JSON.stringify({
@@ -231,6 +231,37 @@ export async function executeElastic(opts: {
       ...(stopExtrasToo ? {} : { onPausedByPlugin: (id: string) => recordPluginPaused(state, id) }),
     })
     if (!check.safe) {
+      const allowedDepUuids = new Set<string>()
+      if (shouldStopMain && dep) allowedDepUuids.add(dep.uuid)
+      for (const ex of extrasDue) allowedDepUuids.add(ex.uuid)
+      const partial = allowedDepUuids.size > 0 && canStopSomeIdleOnDrain(check.reason, devices, pendingPacks)
+        ? await stopDrainedIdleTargets({
+            ctx,
+            autodl,
+            state,
+            inventory,
+            devices,
+            pendingPacks,
+            queue,
+            ownedTokens,
+            nowMs,
+            allowedDepUuids,
+            allowElastic: true,
+            allowPro: false,
+            ...(stopExtrasToo ? {} : { onPausedByPlugin: (id: string) => recordPluginPaused(state, id) }),
+            reasonLabel: isManualDrain ? '排空缩容（先行关闭空闲机）' : '空闲缩容（先行关闭空闲机）',
+          })
+        : { stopped: 0, stoppedElastic: 0, stoppedPro: 0, skippedCooldown: 0, stoppedByDep: {} as Record<string, number> }
+      if (partial.stopped > 0) {
+        const stoppedMain = dep ? (partial.stoppedByDep[dep.uuid] ?? 0) : 0
+        ctx.log(`弹性部署排空中：已先精确关闭 ${partial.stopped} 台空闲容器，其余 ${devices.busy.length} 台完成后继续自动关机`)
+        return {
+          changed: true,
+          currentReplicas: Math.max(0, currentReplicas - stoppedMain),
+          totalRunningReplicas: Math.max(0, totalRunningReplicas - partial.stopped),
+          action: isManualDrain ? 'draining' : 'scaled-down',
+        }
+      }
       ctx.log.warn(`弹性部署缩容前安全复核未通过（${check.reason}），暂缓缩容至 0`)
       return { changed: false, currentReplicas, totalRunningReplicas, action: check.action }
     }
@@ -270,8 +301,79 @@ export async function executeElastic(opts: {
 
   if (desired < currentReplicas) {
     if (!dep) return { changed: false, currentReplicas: 0, totalRunningReplicas, action: 'noop' }
-    // Elastic deployments cannot target a specific container to stop: pause and
-    // confirm all online devices are idle before reducing replicas.
+    const nowMs = now()
+    const excess = currentReplicas - desired
+    const mainDepSet = new Set([dep.uuid])
+
+    // First, stop already-idle containers belonging to this deployment individually
+    // (decreaseReplica=true) without pausing or disrupting busy workers.
+    const partial = await stopDrainedIdleTargets({
+      ctx,
+      autodl,
+      state,
+      inventory,
+      devices,
+      pendingPacks,
+      queue,
+      ownedTokens,
+      nowMs,
+      allowedDepUuids: mainDepSet,
+      allowElastic: true,
+      allowPro: false,
+      maxCount: excess,
+      onPausedByPlugin: id => recordPluginPaused(state, id),
+      reasonLabel: `弹性部署部分缩容至 ${desired} 台`,
+    })
+    const remainingExcess = Math.max(0, excess - partial.stopped)
+    const nextCurrent = Math.max(desired, currentReplicas - partial.stopped)
+    const nextTotal = Math.max(0, totalRunningReplicas - partial.stopped)
+
+    if (remainingExcess === 0) {
+      await restorePluginPausedDevices(ctx, state, devices)
+      ctx.notify('AutoDL 已调整台数', `已精确停止 ${partial.stopped} 台空闲弹性容器（当前目标 ${desired} 台），正在渲染的机器不受影响`)
+      return { changed: true, currentReplicas: nextCurrent, totalRunningReplicas: nextTotal, action: 'scaled-down' }
+    }
+
+    // If busy devices remain, never pause the whole fleet (which starves queued jobs).
+    // Only pause up to `remainingExcess` devices belonging to this deployment so the
+    // remaining `desired` devices keep rendering at full speed while excess ones drain.
+    if (devices.busy.length > 0 && typeof autodl.stopDeploymentContainer === 'function') {
+      const depContainers = (inventory.elasticContainersByDep[dep.uuid] ?? []).filter(c => c.status === 'running' && c.uuid)
+      const depOnline = depContainers.length > 0
+        ? devices.online.filter(d => depContainers.some(c => deviceMatchesCloudId(d, c.uuid)))
+        : devices.online
+      const pausedSet = new Set(state.pluginPausedDeviceIds ?? [])
+      const ordered = [
+        ...depOnline.filter(d => pausedSet.has(d.id)),
+        ...depOnline.filter(d => !pausedSet.has(d.id) && !d.working),
+        ...depOnline.filter(d => !pausedSet.has(d.id) && Boolean(d.working)),
+      ]
+      const toDrain = ordered.slice(0, remainingExcess)
+      const drainIds = new Set(toDrain.map(d => d.id))
+      if (toDrain.length > 0) {
+        await setDevicesRender(ctx, toDrain, false, id => recordPluginPaused(state, id))
+      }
+      // Re-enable any device previously paused by the plugin that is NOT in the excess drain set
+      // so the kept `desired` workers immediately resume claiming jobs.
+      const toKeepRunning = devices.online.filter(d => pausedSet.has(d.id) && !drainIds.has(d.id))
+      if (toKeepRunning.length > 0) {
+        const ok = await setDevicesRender(ctx, toKeepRunning, true)
+        if (ok && Array.isArray(state.pluginPausedDeviceIds)) {
+          const keptIds = new Set(toKeepRunning.map(d => d.id))
+          const rem = state.pluginPausedDeviceIds.filter(id => !keptIds.has(id))
+          state.pluginPausedDeviceIds = rem.length > 0 ? rem : undefined
+        }
+      }
+      if (partial.stopped > 0) {
+        ctx.log(`弹性部署部分缩容：已先停止 ${partial.stopped} 台空闲容器，另暂停 ${toDrain.length} 台待完成后逐台关机（其余 ${Math.max(0, depOnline.length - toDrain.length)} 台继续渲染）`)
+        return { changed: true, currentReplicas: nextCurrent, totalRunningReplicas: nextTotal, action: 'scaled-down' }
+      }
+      ctx.log(`弹性部署部分缩容至 ${desired} 台：已暂停 ${toDrain.length} 台待渲完当前段后逐台关机，其余机器继续渲染`)
+      return { changed: false, currentReplicas: nextCurrent, totalRunningReplicas: nextTotal, action: 'draining' }
+    }
+
+    // Fallback when no busy devices remain (e.g. unjoined containers or clients without per-container stop):
+    // confirm fleet is idle and reduce replicas directly.
     const check = await verifyStopSafe({
       ctx,
       tokenIds: ownedTokens,
@@ -284,10 +386,10 @@ export async function executeElastic(opts: {
     })
     if (!check.safe) {
       ctx.log.warn(`弹性部署部分缩容前安全复核未通过（${check.reason}），暂缓缩容至 ${desired} 台`)
-      return { changed: false, currentReplicas, totalRunningReplicas, action: check.action }
+      return { changed: partial.stopped > 0, currentReplicas: nextCurrent, totalRunningReplicas: nextTotal, action: partial.stopped > 0 ? 'scaled-down' : check.action }
     }
     await autodl.setDeploymentReplicas(dep.uuid, desired)
-    ctx.log(`AutoDL 弹性部署 (${dep.uuid}) 已缩容：${currentReplicas} → ${desired} 台`)
+    ctx.log(`AutoDL 弹性部署 (${dep.uuid}) 已缩容：${nextCurrent} → ${desired} 台`)
     ctx.notify('AutoDL 已调整台数', `弹性部署已从 ${currentReplicas} 台缩容至 ${desired} 台`)
     return { changed: true, currentReplicas: desired, totalRunningReplicas: desired + extraRunningReplicas, action: 'scaled-down' }
   }

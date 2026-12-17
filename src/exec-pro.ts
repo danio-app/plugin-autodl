@@ -9,7 +9,7 @@ import type { AutoDLSettings, ParsedConfig } from './config.ts'
 import { setDevicesRender, verifyStopSafe } from './safety.ts'
 import type { CloudInventory, ManagedDevices, PendingFramePacks, QueueSnapshot, TokenPlan } from './snapshot.ts'
 import { executeWithCreateIntent, pendingOpsForBackend, pruneTrackedTokensIfEmpty, saveState, type PluginStateData } from './state.ts'
-import { DRAIN_RETRY_COOLDOWN_MS, recordPluginPaused, restorePluginPausedDevices } from './exec-common.ts'
+import { canStopSomeIdleOnDrain, DRAIN_RETRY_COOLDOWN_MS, recordPluginPaused, restorePluginPausedDevices, stopDrainedIdleTargets } from './exec-common.ts'
 
 export async function releaseStoppedProIfOptedIn(opts: {
   ctx: PluginContext<AutoDLSettings>
@@ -158,6 +158,33 @@ export async function executePro(opts: {
       ...(stopManualToo ? {} : { onPausedByPlugin: (id: string) => recordPluginPaused(state, id) }),
     })
     if (!check.safe) {
+      if (desired === 0 && canStopSomeIdleOnDrain(check.reason, devices, pendingPacks)) {
+        const allowedProUuids = new Set(toStop.map(i => i.uuid))
+        const partial = await stopDrainedIdleTargets({
+          ctx,
+          autodl,
+          state,
+          inventory,
+          devices,
+          pendingPacks,
+          queue,
+          ownedTokens,
+          nowMs,
+          allowElastic: false,
+          allowPro: true,
+          allowedProUuids,
+          ...(stopManualToo ? {} : { onPausedByPlugin: (id: string) => recordPluginPaused(state, id) }),
+          reasonLabel: isManualDrain ? 'Pro 排空（先行关闭空闲机）' : 'Pro 空闲缩容（先行关闭空闲机）',
+        })
+        if (partial.stopped > 0) {
+          ctx.log(`Pro 排空中：已先关闭 ${partial.stopped} 台空闲实例，其余忙碌实例完成后继续自动关机`)
+          return {
+            changed: true,
+            currentReplicas: Math.max(0, currentReplicas - partial.stopped),
+            action: isManualDrain ? 'draining' : 'scaled-down',
+          }
+        }
+      }
       ctx.log.warn(`Pro 缩容前安全复核未通过（${check.reason}），暂缓关机`)
       return { changed: false, currentReplicas, action: check.action }
     }

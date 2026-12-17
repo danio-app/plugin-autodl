@@ -468,12 +468,17 @@ export function renderStatusView(opts: {
   }
   else if (state.draining) {
     const longDrain = Boolean(state.drainStartedAt && (nowMs - state.drainStartedAt) >= 5 * 60_000)
+    const body = longDrain
+      ? '已发送关机指令但云端清单仍有实例未停止，将继续按间隔重试；建议前往 AutoDL 控制台核对实例状态。'
+      : totalRunning === 0
+        ? '云端运行中实例已归零，正在等待云端清单/失联登记最终确认并结束排空。'
+        : devices.busy.length > 0
+          ? `已暂停接新镜头；已空闲实例将逐台先行关机，其余 ${devices.busy.length} 台忙碌设备完成后自动关机并由云端确认停止。`
+          : '已暂停接新镜头，正在逐台关机并等待云端确认停止。'
     notices.push({
       color: 'warning',
       title: longDrain ? '排空已持续超过 5 分钟仍未确认关机' : '正在排空 AutoDL 设备',
-      body: longDrain
-        ? '已发送关机指令但云端清单仍有实例未停止，将继续按间隔重试；建议前往 AutoDL 控制台核对实例状态。'
-        : `已暂停接新镜头，等待当前 ${devices.busy.length} 台忙碌设备完成后自动关机并由云端确认停止。`,
+      body,
     })
   }
 

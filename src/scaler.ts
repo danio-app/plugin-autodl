@@ -16,7 +16,7 @@ import {
   executeTailIdleShutdown,
   executeUnlockPending,
 } from './exec-actions.ts'
-import { restorePluginPausedDevices } from './exec-common.ts'
+import { isAllStoppedOnCloud, restorePluginPausedDevices } from './exec-common.ts'
 import { executeAutoBlacklistUnhealthy, executeBlacklistContainer, executeElastic } from './exec-elastic.ts'
 import { executePro, releaseStoppedProIfOptedIn } from './exec-pro.ts'
 import { computeDesired } from './planner.ts'
@@ -285,12 +285,7 @@ export function createReconciler({ ctx, cfg, autodl, now = () => Date.now() }: R
 
         const webInfo = await resolveWebToken(state)
         const inventory = await fetchCloudInventory(autodl, state, { pro: hasPro, elastic: hasElastic, failSoft: false })
-        const allStoppedOnCloud = inventory.runningPro.length === 0
-          && inventory.unknownPro.length === 0
-          && inventory.mainReplicas === 0
-          && inventory.extraRunningReplicas === 0
-          && inventory.allMissingIds.length === 0
-          && inventory.uncertainDepIds.length === 0
+        const allStoppedOnCloud = isAllStoppedOnCloud(inventory)
 
         if (allStoppedOnCloud) {
           // Run opt-in release for shutdown Pro instances (guarded by busy & frame-pack checks)

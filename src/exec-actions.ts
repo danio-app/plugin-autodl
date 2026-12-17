@@ -6,10 +6,22 @@ import type { Device, PluginContext } from '@danio-app/plugin'
 import type { AutoDLClientLike } from './autodl.ts'
 import { AUTODL_WEB_PORT, buildBootstrapCommand } from './bootstrap.ts'
 import { formatRegion, resolveGpuPreset, type AutoDLSettings, type ParsedConfig } from './config.ts'
-import { verifyStopSafe } from './safety.ts'
+import { setDevicesRender, verifyStopSafe } from './safety.ts'
 import { deviceMatchesCloudId, fetchCloudInventory, isDeviceBackedByRunningCloud, type CloudInventory, type ManagedDevices, type PendingFramePacks, type QueueSnapshot, type TokenPlan } from './snapshot.ts'
 import { executeWithCreateIntent, listPendingOps, pendingOpsForBackend, pruneTrackedTokensIfEmpty, removePendingOpsById, saveState, type PluginStateData } from './state.ts'
-import { DRAIN_RETRY_COOLDOWN_MS, effectiveMaxPriceYuan, executeDrainTargets, recordPluginPaused } from './exec-common.ts'
+import {
+  canStopSomeIdleOnDrain,
+  DRAIN_RETRY_COOLDOWN_MS,
+  effectiveMaxPriceYuan,
+  executeDrainTargets,
+  isAllStoppedOnCloud,
+  matchDeviceToCloudTarget,
+  recordPluginPaused,
+  stopDrainedIdleTargets,
+  type MatchedCloudTarget,
+} from './exec-common.ts'
+
+export { matchDeviceToCloudTarget, type MatchedCloudTarget }
 
 export async function executeLaunch(opts: {
   ctx: PluginContext<AutoDLSettings>
@@ -145,6 +157,38 @@ export async function executeDrainAll(opts: {
   const pauseManualTarget = cfg.mode === 'manual' && cfg.replicas > 0
   const nowMs = now()
 
+  // Inspect cloud inventory first: if cloud already has 0 running/missing/uncertain
+  // instances, clear draining immediately instead of getting stuck on 2-minute ghost
+  // busy leases in danio after manual shutdown in AutoDL console.
+  let inventory: CloudInventory
+  try {
+    inventory = await fetchCloudInventory(autodl, state, { pro: true, elastic: true, failSoft: false })
+  }
+  catch (err) {
+    await setDevicesRender(ctx, devices.online, false).catch(() => {})
+    state.draining = true
+    state.drainStartedAt ??= nowMs
+    if (pauseManualTarget) state.paused = true
+    await saveState(ctx, state)
+    const msg = err instanceof Error ? err.message : String(err)
+    ctx.log.error(`全部排空读取云端实例清单失败：${msg}`)
+    return {
+      message: `状态未知：无法读取 AutoDL 实例清单（${msg}），已保留排空状态请稍后重试或前往控制台核对`,
+    }
+  }
+
+  if (isAllStoppedOnCloud(inventory)) {
+    state.draining = false
+    state.drainStartedAt = undefined
+    state.drainSentAt = undefined
+    state.pluginPausedDeviceIds = undefined
+    await saveState(ctx, state)
+    return {
+      message: '当前没有运行中的实例',
+      forceBalance: true,
+    }
+  }
+
   const check = await verifyStopSafe({
     ctx,
     tokenIds: ownedTokens,
@@ -159,30 +203,38 @@ export async function executeDrainAll(opts: {
     state.drainStartedAt ??= nowMs
     if (pauseManualTarget) state.paused = true
     await saveState(ctx, state)
+    // Stop already-idle containers/instances immediately instead of keeping them
+    // billing while remaining busy devices finish their chunks.
+    const partial = canStopSomeIdleOnDrain(check.reason, devices, pendingPacks)
+      ? await stopDrainedIdleTargets({
+          ctx,
+          autodl,
+          state,
+          inventory,
+          devices,
+          pendingPacks,
+          queue,
+          ownedTokens,
+          nowMs,
+          allowElastic: true,
+          allowPro: true,
+          reasonLabel: '全部排空（先行关闭空闲机）',
+        })
+      : { stopped: 0, stoppedElastic: 0, stoppedPro: 0, skippedCooldown: 0, stoppedByDep: {} as Record<string, number> }
+    if (partial.stopped > 0) {
+      return {
+        message: `已暂停接新镜头，并先行关闭 ${partial.stopped} 台已空闲实例；其余 ${devices.busy.length} 台渲染完成后将逐台自动关机`,
+        forceBalance: true,
+      }
+    }
     const message = check.reason === 'uploads-incomplete'
       ? '无法确认全部任务的帧包上传状态，已进入排空状态，待核验后自动关机'
       : check.reason === 'uploads-pending' || check.reason === 'busy'
-        ? `已暂停接新镜头；待 ${devices.busy.length} 台渲染完成且 ${pendingPacks.count} 个帧包传完后将自动关机`
+        ? `已暂停接新镜头；已空闲实例将逐台先行关机，待 ${devices.busy.length} 台渲染完成且 ${pendingPacks.count} 个帧包传完后全部关机`
         : check.reason === 'pause-failed'
           ? '部分设备暂停接单失败，已进入排空状态，待确认安全后自动关机'
           : '设备刚接到新镜头或暂停尚未生效，已进入排空状态，待确认空闲后自动关机'
     return { message }
-  }
-
-  let inventory: CloudInventory
-  try {
-    inventory = await fetchCloudInventory(autodl, state, { pro: true, elastic: true, failSoft: false })
-  }
-  catch (err) {
-    state.draining = true
-    state.drainStartedAt ??= nowMs
-    if (pauseManualTarget) state.paused = true
-    await saveState(ctx, state)
-    const msg = err instanceof Error ? err.message : String(err)
-    ctx.log.error(`全部排空读取云端实例清单失败：${msg}`)
-    return {
-      message: `状态未知：无法读取 AutoDL 实例清单（${msg}），已保留排空状态请稍后重试或前往控制台核对`,
-    }
   }
 
   // Persist draining (and pause for fixed manual targets) BEFORE sending the very first
@@ -498,60 +550,6 @@ export async function executeCleanupOfflineDevices(opts: {
     skipped,
     failed,
   }
-}
-
-export interface MatchedCloudTarget {
-  kind: 'elastic' | 'pro'
-  uuid: string
-  deploymentUuid?: string
-  label: string
-}
-
-/**
- * Unambiguously match a danio Device to a single running AutoDL elastic container
- * or Pro instance via its container hostname (autodl-container-<uuid>) or Pro name.
- * Returns null if 0 matches, >=2 ambiguous matches, or matched by any busy device.
- */
-export function matchDeviceToCloudTarget(
-  d: Device,
-  inventory: CloudInventory,
-  busyDevices: Device[],
-): MatchedCloudTarget | null {
-  const candidates: MatchedCloudTarget[] = []
-  for (const dep of inventory.managedDeps) {
-    const containers = inventory.elasticContainersByDep[dep.uuid] ?? []
-    for (const c of containers) {
-      if (c.status !== 'running' || !c.uuid) continue
-      candidates.push({
-        kind: 'elastic',
-        uuid: c.uuid,
-        deploymentUuid: dep.uuid,
-        label: `${dep.name || dep.uuid.slice(0, 8)} / ${c.uuid.slice(0, 10)}`,
-      })
-    }
-  }
-  for (const inst of inventory.runningPro) {
-    if (inst.status !== 'running' || !inst.uuid) continue
-    candidates.push({
-      kind: 'pro',
-      uuid: inst.uuid,
-      label: inst.name || inst.uuid.slice(0, 12),
-    })
-  }
-
-  const busyCloudUuids = new Set<string>()
-  for (const busy of busyDevices) {
-    for (const c of candidates) {
-      if (deviceMatchesCloudId(busy, c.uuid, c.kind === 'pro' ? c.label : undefined)) {
-        busyCloudUuids.add(c.uuid)
-      }
-    }
-  }
-
-  const matched = candidates.filter(c => deviceMatchesCloudId(d, c.uuid, c.kind === 'pro' ? c.label : undefined))
-  if (matched.length !== 1) return null
-  if (busyCloudUuids.has(matched[0]!.uuid)) return null
-  return matched[0]!
 }
 
 /**
