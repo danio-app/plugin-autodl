@@ -14,6 +14,7 @@ Requires `danio >= v0.1.2-rc.9`.
 ## Features
 
 - **Overview dashboard**: live AutoDL balance, active Pro / Elastic instances, estimated hourly cost, queue demand, idle-shutdown countdown, and connected danio devices.
+- **Which device is which machine**: each Pro instance or elastic container row shows its full ID (the device's host name is `autodl-container-<ID>`), the danio device on it, what it does (not joined, offline, idle, downloading or copying with progress and speed, waiting for another machine's download, rendering which shot) and how long it has been up.
 - **Queue-driven autoscaling**: scales up to match claimable chunks, supports per-machine tail idle scale-down, and drains safely before shutting down.
 - **On-demand launch**: launch mixed GPU types and regions directly from the overview with live per-region GPU stock lookup.
 - **Upload & drain safety**: pauses rendering and verifies pending frame-pack uploads before stopping or shrinking instances.

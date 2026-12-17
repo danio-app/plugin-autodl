@@ -5,6 +5,7 @@
 
 import type {
   ActionDef,
+  Device,
   ActionFormResult,
   StatusView,
   ViewBadge,
@@ -341,6 +342,53 @@ export function buildDynamicLaunchForm(opts: {
   }
 }
 
+/** The danio device on a machine: the most recently seen matching it. */
+function deviceOn(devices: ManagedDevices, uuid: string, name?: string): Device | undefined {
+  const seen = (d: Device) => Date.parse((d as { lastSeen?: string }).lastSeen ?? '') || 0
+  return devices.all.filter(d => deviceMatchesCloudId(d, uuid, name)).sort((a, b) => seen(b) - seen(a))[0]
+}
+
+function mb(n: number): string {
+  if (n >= 1 << 30) return `${(n / (1 << 30)).toFixed(1)} GB`
+  if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MB`
+  return `${Math.round(n / 1024)} KB`
+}
+
+/**
+ * What a machine's danio device is doing, in a few words: not joined,
+ * offline, idle, preparing (downloading, copying, waiting on another's
+ * download, with how far and how fast where danio says), rendering a
+ * shot, stitching.
+ */
+export function machineWork(devices: ManagedDevices, d?: Device): string {
+  if (!d) return '未接入 danio'
+  if (!d.online) return '离线'
+  const w = d.working as (Device['working'] & { stitching?: boolean, preparing?: boolean, prep?: { stage: string, done: number, total: number, from?: string, holder?: string, waited?: number, rate?: number } }) | undefined
+  if (!w) return '空闲'
+  const shot = `${w.name || w.job}${w.frames ? ` · 帧 ${w.frames}` : ''}`
+  if (w.stitching) return `拼接成片 · ${w.name || w.job}`
+  if (!w.preparing) return `渲染 · ${shot}`
+  const p = w.prep
+  if (!p) return `准备中 · ${shot}`
+  const what = p.stage === 'blender' ? 'Blender' : '文件'
+  const pct = p.total > 0 ? ` ${Math.round(p.done / p.total * 100)}%` : ''
+  const rate = p.rate ? ` · ${mb(p.rate)}/s` : ''
+  if (p.from === 'wait') {
+    const who = devices.all.find(x => x.hostname === p.holder)?.name || p.holder || '另一台'
+    return `等 ${who} 下载${what} · 已等 ${p.waited ?? 0} 秒 · ${shot}`
+  }
+  const verb = p.from === 'shared' ? '从共享目录复制' : '下载'
+  return `${verb}${what}${pct}${rate} · ${shot}`
+}
+
+/** How long a machine has been up: from when it started (or was made). */
+function upFor(nowMs: number, started?: string): string {
+  const at = started ? Date.parse(started) : Number.NaN
+  if (!Number.isFinite(at) || at > nowMs) return '—'
+  const min = Math.floor((nowMs - at) / 60_000)
+  return min < 60 ? `${min} 分钟` : `${Math.floor(min / 60)} 小时 ${min % 60} 分`
+}
+
 export interface ElasticContainerView extends AutoDLContainer {
   _deploymentUuid: string
   _deploymentName?: string
@@ -572,10 +620,15 @@ export function renderStatusView(opts: {
         params: { uuid: inst.uuid },
       })
     }
+    const dev = deviceOn(devices, inst.uuid, inst.name)
+    const instAt = inst as { started_at?: string, created_at?: string }
     instanceRows.push({
       id: inst.uuid,
       cells: {
-        name: inst.name || inst.uuid.slice(0, 12),
+        name: inst.name || inst.uuid,
+        device: dev?.name || '—',
+        work: machineWork(devices, dev),
+        up: isActive ? upFor(nowMs, instAt.started_at || instAt.created_at) : '—',
         kind: 'Pro',
         gpu: inst.gpu_name || inst.gpu_spec_uuid || cfg.gpuPresetName,
         region: formatRegion(inst.region_sign || inst.data_center || ''),
@@ -620,10 +673,16 @@ export function renderStatusView(opts: {
         params: { kind: 'elastic', uuid: c.uuid, deploymentUuid: c._deploymentUuid },
       })
     }
+    const dev = deviceOn(devices, c.uuid)
     instanceRows.push({
       id: c.uuid,
       cells: {
-        name: `${c._deploymentName || '弹性'} · ${String(c.uuid ?? '').slice(0, 8)}`,
+        // the container's ID whole: the device's host name is
+        // autodl-container-<it>, and AutoDL's console lists it so
+        name: String(c.uuid ?? ''),
+        device: dev?.name || '—',
+        work: machineWork(devices, dev),
+        up: isActive ? upFor(nowMs, c.started_at || c.created_at) : '—',
         kind: '弹性',
         gpu: c.gpu_name || cfg.gpuPresetName,
         region: formatRegion(c.data_center || c.region_sign || c.dc || ''),
@@ -653,6 +712,9 @@ export function renderStatusView(opts: {
       empty: '当前没有运行中的 AutoDL 实例；可点击上方「开机…」按需开启不同型号，或在设置里启用自动扩缩',
       columns: [
         { key: 'name', label: '实例 / 容器' },
+        { key: 'device', label: 'danio 设备' },
+        { key: 'work', label: '在做什么' },
+        { key: 'up', label: '已开' },
         { key: 'kind', label: '方式' },
         { key: 'gpu', label: '显卡' },
         { key: 'region', label: '地区' },
