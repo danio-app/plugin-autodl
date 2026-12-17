@@ -428,6 +428,33 @@ describe('token diagnostics, scaler lifecycle, view, actions & frame-pack guard'
     } as any, ['dev-1'], ['j1'])
     expect(fp.count).toBe(1)
 
+    // a host that lists them: one read for all tasks, no details read
+    const asked: string[] = []
+    const listed = await inspectPendingFramePacks({
+      get: async (path: string) => {
+        asked.push(path)
+        if (path.startsWith('/api/v1/frame-packs?')) {
+          return [
+            { device: 'dev-1', state: 'failed', size: 100, sent: 10 },
+            { device: 'dev-2', state: 'waiting', size: 50, sent: 0 },
+            { device: 'dev-other', state: 'uploading', size: 3000, sent: 100 },
+          ]
+        }
+        throw new Error(`unexpected ${path}`)
+      },
+    } as any, ['dev-1', 'dev-2'], ['j1', 'j2'], true)
+    expect(asked).toEqual(['/api/v1/frame-packs?devices=dev-1,dev-2'])
+    expect(listed).toMatchObject({ count: 2, totalBytes: 150, sentBytes: 10, incomplete: false })
+
+    // an older host: by each task's details, a task unread refuses shutdown
+    const older = await inspectPendingFramePacks({
+      get: async (path: string) => {
+        if (path === '/api/v1/jobs/j1') return { framePacks: [{ device: 'dev-1', state: 'waiting', size: 1, sent: 0 }] }
+        throw new Error('404 page not found')
+      },
+    } as any, ['dev-1'], ['j1', 'j2'])
+    expect(older).toMatchObject({ count: 1, incomplete: true })
+
     const cfg = parseConfig({ backend: 'elastic', autoScale: true, maxReplicas: 2, idleShutdownMinutes: 5 })
     const d1 = computeDesired(cfg, { activeJobs: 0, remainingFrames: 0 }, { busy: [], online: [] }, 2, {}, 1000)
     expect(d1.desired).toBe(2)

@@ -363,6 +363,10 @@ export async function inspectQueueDemand(
   return totalDemand
 }
 
+function isUnsent(state?: string): boolean {
+  return state === 'waiting' || state === 'uploading' || state === 'failed'
+}
+
 export async function inspectPendingFramePacks(
   api: DanioAPI,
   deviceIds: string[],
@@ -370,10 +374,31 @@ export async function inspectPendingFramePacks(
   queueTruncated = false,
   detailCache?: Map<string, JobDetail>,
 ): Promise<PendingFramePacks> {
-  if (!deviceIds.length || !recentJobIds.length) {
+  if (!deviceIds.length) {
     return { count: 0, totalBytes: 0, sentBytes: 0, packs: [], incomplete: Boolean(queueTruncated) }
   }
   const idSet = new Set(deviceIds)
+  // A host that lists them answers for every task at once, done, shots and
+  // the trash included: no task list needed.
+  try {
+    const unsent = await api.get<FramePack[]>(`/api/v1/frame-packs?devices=${deviceIds.map(encodeURIComponent).join(',')}`)
+    if (Array.isArray(unsent)) {
+      const packs = unsent.filter(fp => fp && idSet.has(fp.device) && isUnsent(fp.state))
+      return {
+        count: packs.length,
+        totalBytes: packs.reduce((n, fp) => n + Number(fp.size ?? 0), 0),
+        sentBytes: packs.reduce((n, fp) => n + Number(fp.sent ?? 0), 0),
+        packs,
+        incomplete: false,
+      }
+    }
+  }
+  catch {
+    // an older host: read from each task's details below
+  }
+  if (!recentJobIds.length) {
+    return { count: 0, totalBytes: 0, sentBytes: 0, packs: [], incomplete: Boolean(queueTruncated) }
+  }
   const packs: FramePack[] = []
   let totalBytes = 0
   let sentBytes = 0
@@ -395,7 +420,7 @@ export async function inspectPendingFramePacks(
     const list = Array.isArray(detail?.framePacks) ? detail.framePacks : []
     for (const fp of list) {
       if (!fp || !idSet.has(fp.device)) continue
-      if (fp.state === 'waiting' || fp.state === 'uploading' || fp.state === 'failed') {
+      if (isUnsent(fp.state)) {
         packs.push(fp)
         totalBytes += Number(fp.size ?? 0)
         sentBytes += Number(fp.sent ?? 0)
