@@ -42,6 +42,13 @@ export interface PluginStateData {
    * deployment on the host's version.
    */
   retiringDeployments?: string[]
+  /**
+   * Retiring deployments replaced because the GPU, region, image, price or
+   * host changed: their machines take no new chunks, each goes once done
+   * with the one in hand (retireReplaced), and they count for nothing
+   * wanted: the new deployment opens what is wanted at once.
+   */
+  replacedDeployments?: string[]
   templateHash?: string
   /** computeRebuildHash of the deployment's template: what needs a new deployment when changed. */
   templateRebuildHash?: string

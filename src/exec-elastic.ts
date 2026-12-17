@@ -107,13 +107,18 @@ export async function executeElastic(opts: {
     }
     state.extraDeployments = (state.extraDeployments ?? []).filter(id => id !== old.uuid)
     state.retiringDeployments = (state.retiringDeployments ?? []).filter(id => id !== old.uuid)
-    ctx.log(`旧版本弹性部署 (${old.uuid}) 已停到 0 台，已删除`)
+    ctx.log(`旧弹性部署 (${old.uuid}) 已停到 0 台，已删除`)
   }
   // no longer among the extras (removed by hand, gone from the cloud)
   if (state.retiringDeployments) {
     const extras = new Set(state.extraDeployments ?? [])
     state.retiringDeployments = state.retiringDeployments.filter(id => extras.has(id))
     if (!state.retiringDeployments.length) state.retiringDeployments = undefined
+  }
+  if (state.replacedDeployments) {
+    const retiring = new Set(state.retiringDeployments ?? [])
+    state.replacedDeployments = state.replacedDeployments.filter(id => retiring.has(id))
+    if (!state.replacedDeployments.length) state.replacedDeployments = undefined
   }
 
   const templateHash = tokenPlan ? computeTemplateHash(cfg, tokenPlan.install, webToken) : (state.templateHash ?? '')
@@ -157,6 +162,28 @@ export async function executeElastic(opts: {
     dep = undefined
     isStopped = true
     desired = desired - currentReplicas
+    currentReplicas = 0
+  }
+  // The GPU, region, image, price, host or token changed with machines
+  // running: the deployment can't be changed in place. It is replaced now,
+  // not when at 0 (its machines would go on taking chunks, the new kind
+  // never starting): its machines take no new chunks, each goes once done
+  // with the one in hand (retireReplaced); those wanted come from a new
+  // deployment at once. Only while chunks wait for a machine: with none
+  // waiting the old ones go idle by themselves, and it is rebuilt at 0.
+  if (dep && tokenPlan && mustRebuild && !isStopped && !inventory.mainDepUncertain && currentReplicas > 0 && desired > 0 && (queue.pendingWork ?? 0) > 0) {
+    const old = dep.uuid
+    state.extraDeployments = [...new Set([...(state.extraDeployments ?? []), old])]
+    state.retiringDeployments = [...new Set([...(state.retiringDeployments ?? []), old])]
+    state.replacedDeployments = [...new Set([...(state.replacedDeployments ?? []), old])]
+    state.deploymentUuid = undefined
+    state.templateHash = undefined
+    state.templateRebuildHash = undefined
+    state.templateWaitSince = undefined
+    await saveState(ctx, state)
+    ctx.log(`GPU/地区/镜像/价格/主机地址/令牌变了：旧弹性部署 (${old}) 的 ${currentReplicas} 台不再领新段，手上这段渲完就关机；按新配置马上开 ${desired} 台`)
+    dep = undefined
+    isStopped = true
     currentReplicas = 0
   }
   const rebuildNow = mustRebuild || (templateChanged && currentReplicas === 0 && !inventory.mainDepUncertain)
@@ -404,7 +431,9 @@ export async function executeElastic(opts: {
     const pausedForTail = (cfg.mode === 'auto' && cfg.autoScaleDown && queue.pendingWork === 0)
       ? new Set(state.pluginPausedDeviceIds ?? [])
       : null
-    const toEnable = pausedForTail ? devices.online.filter(d => !pausedForTail.has(d.id)) : devices.online
+    // those of a replaced deployment stay off: they are going
+    const going = new Set(devicesOfDeps(inventory, devices, inventory.runningReplacedDeps.map(d => d.uuid)).map(d => d.id))
+    const toEnable = (pausedForTail ? devices.online.filter(d => !pausedForTail.has(d.id)) : devices.online).filter(d => !going.has(d.id))
     if (toEnable.length > 0) await setDevicesRender(ctx, toEnable, true)
     if (!pausedForTail) state.pluginPausedDeviceIds = undefined
   }
@@ -863,4 +892,62 @@ export async function executeAutoBlacklistUnhealthy(opts: {
     ctx.notify('AutoDL 已重建卡死容器', `已自动销毁重建 ${replacedNow} 台长时间未接入 danio 的弹性容器`)
   }
   return { blacklisted: blacklistedNow, replaced: replacedNow }
+}
+
+/**
+ * The machines of deployments replaced for a changed GPU, region, image,
+ * price or host (state.replacedDeployments): none takes a new chunk (each
+ * device's 接收渲染 off, not recorded as the plugin's pause: nothing turns
+ * it on again), each idle one with nothing left to upload stops at once,
+ * and a deployment with none of its devices at work goes to 0 (machines
+ * that never joined danio too). At 0 it is deleted with the retiring ones.
+ */
+export async function retireReplaced(opts: {
+  ctx: PluginContext<AutoDLSettings>
+  autodl: AutoDLClientLike
+  state: PluginStateData
+  inventory: CloudInventory
+  devices: ManagedDevices
+  pendingPacks: PendingFramePacks
+  queue: QueueSnapshot
+  ownedTokens: string[]
+  now: () => number
+}): Promise<{ stopped: number, zeroed: number }> {
+  const { ctx, autodl, state, inventory, devices, pendingPacks, queue, ownedTokens, now } = opts
+  const deps = inventory.runningReplacedDeps
+  if (!deps.length) return { stopped: 0, zeroed: 0 }
+  const nowMs = now()
+  const ofDep = (uuid: string) => devicesOfDeps(inventory, devices, [uuid])
+  await setDevicesRender(ctx, deps.flatMap(dep => ofDep(dep.uuid)).filter(d => d.online), false)
+  const res = await stopDrainedIdleTargets({
+    ctx, autodl, state, inventory, devices, pendingPacks, queue, ownedTokens, nowMs,
+    allowedDepUuids: new Set(deps.map(d => d.uuid)),
+    reasonLabel: '换了配置，旧机器渲完手上这段',
+  })
+  let zeroed = 0
+  const busy = new Set(devices.busy.map(d => d.id))
+  const uploading = new Set(pendingPacks.packs.map(p => p.device))
+  for (const dep of deps) {
+    const mine = ofDep(dep.uuid)
+    if (pendingPacks.incomplete || mine.some(d => busy.has(d.id) || uploading.has(d.id))) continue
+    const last = state.drainSentAt?.[dep.uuid]
+    if (last && nowMs - last < DRAIN_RETRY_COOLDOWN_MS) continue
+    try {
+      await autodl.setDeploymentReplicas(dep.uuid, 0)
+      state.drainSentAt = { ...(state.drainSentAt ?? {}), [dep.uuid]: nowMs }
+      await saveState(ctx, state)
+      ctx.log(`换了配置的旧弹性部署 (${dep.uuid}) 已没有在渲的机器，缩到 0`)
+      zeroed++
+    }
+    catch (err) {
+      ctx.log.warn(`旧弹性部署 (${dep.uuid}) 缩到 0 失败，下次再试：${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+  return { stopped: res.stopped, zeroed }
+}
+
+/** The devices on the machines of these deployments. */
+function devicesOfDeps(inventory: CloudInventory, devices: ManagedDevices, uuids: string[]) {
+  const cs = uuids.flatMap(u => inventory.elasticContainersByDep[u] ?? [])
+  return devices.all.filter(d => cs.some(c => c.uuid && deviceMatchesCloudId(d, c.uuid)))
 }

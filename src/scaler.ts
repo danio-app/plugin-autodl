@@ -17,7 +17,7 @@ import {
   executeUnlockPending,
 } from './exec-actions.ts'
 import { isAllStoppedOnCloud, restorePluginPausedDevices } from './exec-common.ts'
-import { executeAutoBlacklistUnhealthy, executeBlacklistContainer, executeElastic } from './exec-elastic.ts'
+import { executeAutoBlacklistUnhealthy, executeBlacklistContainer, executeElastic, retireReplaced } from './exec-elastic.ts'
 import { executePro, releaseStoppedProIfOptedIn } from './exec-pro.ts'
 import { computeDesired } from './planner.ts'
 import {
@@ -366,11 +366,18 @@ export function createReconciler({ ctx, cfg, autodl, now = () => Date.now() }: R
         await executeAutoBlacklistUnhealthy({ ctx, cfg, autodl, state, inventory, devices, now })
       }
 
+      // replaced for a changed configuration: going, taking no new chunks
+      if (hasElastic && inventory.runningReplacedDeps.length) {
+        await retireReplaced({ ctx, autodl, state, inventory, devices, pendingPacks, queue, ownedTokens: activeTokens, now })
+      }
+
       const mainReplicas = cfg.backend === 'elastic' ? inventory.mainReplicas : inventory.autoProCapacityCount
-      const effectiveRunning = inventory.proCapacityCount + inventory.mainReplicas + inventory.extraRunningReplicas
+      // machines being replaced count for nothing wanted: the new kind is
+      // opened beside them
+      const effectiveRunning = inventory.proCapacityCount + inventory.mainReplicas + inventory.extraRunningReplicas - inventory.replacedRunningReplicas
 
       const decision = computeDesired(cfg, queue, devices, effectiveRunning, state, now(), mainReplicas,
-        cfg.backend === 'elastic' ? inventory.retiringRunningReplicas : 0)
+        cfg.backend === 'elastic' ? inventory.retiringRunningReplicas - inventory.replacedRunningReplicas : 0)
       state.idleSince = decision.idleSince
       state.lastDesired = decision.desired
 
