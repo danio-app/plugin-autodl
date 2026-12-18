@@ -1,6 +1,6 @@
 {
   "name": "@danio-app/plugin-autodl",
-  "version": "0.6.18",
+  "version": "0.6.19",
   "description": "danio plugin for AutoDL GPU bursting driven by danio device tokens",
   "homepage": "https://github.com/danio-app/plugin-autodl#readme",
   "repository": {
