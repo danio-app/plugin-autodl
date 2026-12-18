@@ -229,6 +229,7 @@ export async function executePro(opts: {
     foreground: false,
     webPort: cfg.exposeWeb6006 ? AUTODL_WEB_PORT : undefined,
     webToken: webToken || undefined,
+    sshPublicKey: state.sshKey?.public,
     sharedCacheGb: cfg.sharedCacheGb,
   })
 

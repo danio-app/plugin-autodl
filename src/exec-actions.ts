@@ -68,6 +68,7 @@ export async function executeLaunch(opts: {
       foreground: false,
       webPort: cfg.exposeWeb6006 ? AUTODL_WEB_PORT : undefined,
       webToken: webToken || undefined,
+      sshPublicKey: state.sshKey?.public,
       sharedCacheGb: cfg.sharedCacheGb,
     })
     const wsShort = ctx.workspace.id.replace(/[^a-zA-Z0-9]/g, '').slice(-6) || 'ws'
@@ -104,6 +105,7 @@ export async function executeLaunch(opts: {
       foreground: true,
       webPort: cfg.exposeWeb6006 ? AUTODL_WEB_PORT : undefined,
       webToken: webToken || undefined,
+      sshPublicKey: state.sshKey?.public,
       sharedCacheGb: cfg.sharedCacheGb,
     })
     const wsShort = ctx.workspace.id.replace(/[^a-zA-Z0-9]/g, '').slice(-6) || 'ws'

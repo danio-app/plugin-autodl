@@ -20,6 +20,7 @@ import { isAllStoppedOnCloud, restorePluginPausedDevices } from './exec-common.t
 import { executeAutoBlacklistUnhealthy, executeBlacklistContainer, executeElastic, retireReplaced } from './exec-elastic.ts'
 import { executePro, releaseStoppedProIfOptedIn } from './exec-pro.ts'
 import { computeDesired } from './planner.ts'
+import { generateSshKey } from './sshkey.ts'
 import {
   fetchCloudInventory,
   inspectManagedDevices,
@@ -614,6 +615,17 @@ export function createReconciler({ ctx, cfg, autodl, now = () => Date.now() }: R
         ctx.log('已重置 6006 统一登录密钥（新开或重启的 AutoDL 容器生效）')
         const view = await buildView()
         return { message: '已重置 6006 登录密钥（新开或重启容器生效）', view }
+      })
+    },
+
+    async resetSshKey(): Promise<ActionResult> {
+      return runExclusive(async () => {
+        const state = await loadState(ctx)
+        state.sshKey = generateSshKey()
+        await saveState(ctx, state)
+        ctx.log('已重新生成 SSH 密钥（之后新开的机器生效）')
+        const view = await buildView()
+        return { message: '已重新生成 SSH 密钥（之后新开的机器生效）', view }
       })
     },
 

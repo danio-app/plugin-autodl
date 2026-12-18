@@ -42,6 +42,7 @@ import {
   type TokenDiagnostic,
 } from './snapshot.ts'
 import { listPendingOps, type PluginStateData } from './state.ts'
+import { sshCommandWithKey } from './sshkey.ts'
 
 export const LAUNCH_ACTION: ActionDef = {
   id: 'launch',
@@ -381,6 +382,14 @@ export function machineWork(devices: ManagedDevices, d?: Device): string {
   return `${verb}${what}${pct}${rate} · ${shot}`
 }
 
+/**
+ * A machine row's 6006 link (opens it) and SSH command (copied): one of
+ * each a row has.
+ */
+function rowLinks(url: string, ssh: string): { link?: string, copy?: string } {
+  return { ...(url ? { link: 'url' } : {}), ...(ssh ? { copy: 'ssh' } : url ? { copy: 'url' } : {}) }
+}
+
 /** How long a machine has been up: from when it started (or was made). */
 function upFor(nowMs: number, started?: string): string {
   const at = started ? Date.parse(started) : Number.NaN
@@ -634,10 +643,11 @@ export function renderStatusView(opts: {
         region: formatRegion(inst.region_sign || inst.data_center || ''),
         price: p > 0 ? `￥${p.toFixed(2)}/时` : '—',
         ...(cfg.exposeWeb6006 || url ? { url: url || '—' } : {}),
+        ssh: isRunning ? sshCommandWithKey(inst.info?.ssh_command) || '—' : '—',
         state: badge.text,
       },
       badge: { column: 'state', text: badge.text, color: badge.color },
-      ...(url ? { link: 'url', copy: 'url' } : {}),
+      ...rowLinks(url, isRunning ? sshCommandWithKey(inst.info?.ssh_command) : ''),
       actions: rowActions,
     } as ViewRow)
   }
@@ -688,10 +698,11 @@ export function renderStatusView(opts: {
         region: formatRegion(c.data_center || c.region_sign || c.dc || ''),
         price: p > 0 ? `￥${p.toFixed(2)}/时` : '—',
         ...(cfg.exposeWeb6006 || url ? { url: url || '—' } : {}),
+        ssh: isRunning ? sshCommandWithKey(c.info?.ssh_command) || '—' : '—',
         state: badge.text,
       },
       badge: { column: 'state', text: badge.text, color: badge.color },
-      ...(url ? { link: 'url', copy: 'url' } : {}),
+      ...rowLinks(url, isRunning ? sshCommandWithKey(c.info?.ssh_command) : ''),
       actions: rowActions,
     } as ViewRow)
   }
@@ -711,16 +722,17 @@ export function renderStatusView(opts: {
       title: 'AutoDL 实例列表',
       empty: '当前没有运行中的 AutoDL 实例；可点击上方「开机…」按需开启不同型号，或在设置里启用自动扩缩',
       columns: [
+        { key: 'state', label: '状态' },
         { key: 'name', label: '实例 / 容器' },
         { key: 'device', label: 'danio 设备' },
-        { key: 'work', label: '在做什么' },
-        { key: 'up', label: '已开' },
-        { key: 'kind', label: '方式' },
+        { key: 'work', label: '当前任务' },
         { key: 'gpu', label: '显卡' },
         { key: 'region', label: '地区' },
+        { key: 'kind', label: '计费方式' },
         { key: 'price', label: '单价' },
+        { key: 'up', label: '运行时长' },
+        { key: 'ssh', label: 'SSH 登录' },
         ...(showUrlCol ? [{ key: 'url', label: '6006 链接' }] : []),
-        { key: 'state', label: '状态' },
       ],
       rows: instanceRows,
     },
@@ -772,6 +784,21 @@ export function renderStatusView(opts: {
                 : {}),
             } as ViewRow
           : { id: 'web6006', cells: { item: `${AUTODL_WEB_PORT} 网页`, value: '未开放', state: '' } },
+        state.sshKey?.private
+          ? {
+              id: 'sshKey',
+              cells: { item: 'SSH 私钥', value: state.sshKey.private, state: '' },
+              secret: 'value',
+              copy: 'value',
+              actions: [{
+                id: 'resetSshKey',
+                label: '重新生成',
+                icon: 'i-lucide-key-round',
+                color: 'neutral' as const,
+                confirm: '重新生成 SSH 密钥？之后新开的机器只认新密钥；已开的机器仍认旧密钥，旧私钥要留到它们关机。',
+              }],
+            } as ViewRow
+          : { id: 'sshKey', cells: { item: 'SSH 私钥', value: '—', state: '' } },
       ],
     },
   ]

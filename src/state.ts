@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto'
 import type { PluginContext } from '@danio-app/plugin'
 import { AutoDLError } from './autodl.ts'
 import type { AutoDLSettings, ParsedConfig } from './config.ts'
+import { generateSshKey, type SshKey } from './sshkey.ts'
 
 export const STATE_KEY = 'autodl.v2'
 
@@ -78,6 +79,11 @@ export interface PluginStateData {
   /** Container UUIDs whose hosts were blacklisted (timestamp ms, pruned after 24h) for dedupe & rate limiting. */
   blacklistedContainers?: Record<string, number>
   workerWebToken?: string
+  /**
+   * The SSH key machines started from now on let in (sshkey.ts): made at
+   * the first load, made again by resetSshKey.
+   */
+  sshKey?: SshKey
   pendingOps?: PendingOp[]
   /** Legacy fields kept for seamless reading of pre-0.6.0 persisted state. */
   pendingProCreate?: { opId: string, at: number }
@@ -196,7 +202,27 @@ export function clearAllPendingOps(state: PluginStateData): number {
 
 export async function loadState(ctx: Pick<PluginContext<AutoDLSettings>, 'state'>): Promise<PluginStateData> {
   const s = await ctx.state.get<PluginStateData>(STATE_KEY)
-  return (s && typeof s === 'object') ? { ...s } : {}
+  const state: PluginStateData = (s && typeof s === 'object') ? { ...s } : {}
+  if (!state.sshKey?.public) {
+    // made once and kept at once: every load after has this one
+    state.sshKey = await (sshKeyInit.get(ctx.state) ?? makeSshKey(ctx))
+  }
+  return state
+}
+
+// one key made at a time per plugin state, whoever loads first
+const sshKeyInit = new WeakMap<object, Promise<SshKey>>()
+
+function makeSshKey(ctx: Pick<PluginContext<AutoDLSettings>, 'state'>): Promise<SshKey> {
+  const p = (async () => {
+    const latest = (await ctx.state.get<PluginStateData>(STATE_KEY)) ?? {}
+    if (latest.sshKey?.public) return latest.sshKey
+    const key = generateSshKey()
+    await ctx.state.set(STATE_KEY, { ...latest, sshKey: key })
+    return key
+  })().finally(() => sshKeyInit.delete(ctx.state))
+  sshKeyInit.set(ctx.state, p)
+  return p
 }
 
 export async function saveState(

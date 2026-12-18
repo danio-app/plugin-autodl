@@ -25,6 +25,7 @@ Requires `danio >= v0.1.2-rc.9`.
 - **Balance floor**: autoscaling starts no new machines while the AutoDL balance is under the floor (default ¥20); running ones go on.
 - **Stopped and released machines told to danio**: when a Pro instance stops (kept disk) or is released, or an elastic container is stopped by AutoDL (out of credit), the plugin tells danio (`POST /api/v1/devices/{id}/gone`, danio after 0.1.2-rc.13), so its shots are let go at once instead of after their leases run out; the queue is read again before deciding how many machines to start. Each device is told once per stop.
 - **Recovery after recharging**: containers stopped by AutoDL no longer count as running machines. When all of a deployment's containers were stopped, it is set to 0 and opened again once the balance is back above the floor and shots wait.
+- **SSH key for looking into machines**: the plugin makes an ed25519 key once and puts its public half in each machine it opens, before danio installs, so a machine whose install fails can still be reached. The plugin page shows the private key (masked, copyable; the page needs the plugin-management permission) and each running machine's SSH command with the key file. 重新生成 makes a new key for machines opened after; running ones keep the old one, and their deployment retires when more machines are wanted.
 - **Quiet event handling**: frequent events (shots done, devices joining) fold into one reconcile every 20 s; new work and a busy queue still act at once.
 
 ## Development

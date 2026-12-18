@@ -8,11 +8,12 @@ import type { AutoDLClientLike, AutoDLContainer } from './autodl.ts'
 import { AUTODL_WEB_PORT, buildBootstrapCommand, type ParsedInstallCommand } from './bootstrap.ts'
 import { resolveGpuPreset, type AutoDLSettings, type ParsedConfig } from './config.ts'
 import { setDevicesRender, verifyStopSafe } from './safety.ts'
+import { sshKeyTag } from './sshkey.ts'
 import { deviceMatchesCloudId, type CloudInventory, type ManagedDevices, type PendingFramePacks, type QueueSnapshot, type TokenPlan } from './snapshot.ts'
 import { executeWithCreateIntent, pendingOpsForBackend, saveState, type ContainerFailTrack, type PluginStateData } from './state.ts'
 import { canStopSomeIdleOnDrain, DRAIN_RETRY_COOLDOWN_MS, effectiveMaxPriceYuan, recordPluginPaused, restorePluginPausedDevices, stopDrainedIdleTargets } from './exec-common.ts'
 
-export function computeTemplateHash(cfg: ParsedConfig, install: ParsedInstallCommand, webToken: string): string {
+export function computeTemplateHash(cfg: ParsedConfig, install: ParsedInstallCommand, webToken: string, sshPublicKey?: string): string {
   const key = JSON.stringify({
     dcList: cfg.dcList,
     imageUuid: cfg.imageUuid,
@@ -27,6 +28,9 @@ export function computeTemplateHash(cfg: ParsedConfig, install: ParsedInstallCom
     bootstrapVersion: 3,
     sharedCacheGb: cfg.sharedCacheGb,
     webTokenHash: webToken ? createHash('sha256').update(webToken).digest('hex').slice(0, 12) : '',
+    // not in the rebuild hash: a new key retires the old deployment for
+    // new machines, those running keep the key they started with
+    ...(sshPublicKey ? { sshKey: sshKeyTag(sshPublicKey) } : {}),
     address: install.address,
     scriptUrl: install.scriptUrl,
     from: install.from,
@@ -121,7 +125,7 @@ export async function executeElastic(opts: {
     if (!state.replacedDeployments.length) state.replacedDeployments = undefined
   }
 
-  const templateHash = tokenPlan ? computeTemplateHash(cfg, tokenPlan.install, webToken) : (state.templateHash ?? '')
+  const templateHash = tokenPlan ? computeTemplateHash(cfg, tokenPlan.install, webToken, state.sshKey?.public) : (state.templateHash ?? '')
   let isStopped = !dep || dep.status === 'stopped'
   let currentReplicas = inventory.mainReplicas
   const allExtraRunning = inventory.runningExtraDeps
@@ -458,6 +462,7 @@ export async function executeElastic(opts: {
     foreground: true,
     webPort: cfg.exposeWeb6006 ? AUTODL_WEB_PORT : undefined,
     webToken: webToken || undefined,
+    sshPublicKey: state.sshKey?.public,
     sharedCacheGb: cfg.sharedCacheGb,
   })
 

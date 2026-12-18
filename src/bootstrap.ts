@@ -141,8 +141,10 @@ export function buildBootstrapCommand(opts: {
   webPort?: number
   webToken?: string
   sharedCacheGb?: number
+  /** let in over SSH with this key (sshkey.ts), before anything else */
+  sshPublicKey?: string
 }): string {
-  const { install, workspaceId, foreground, webPort, webToken, sharedCacheGb = 0 } = opts
+  const { install, workspaceId, foreground, webPort, webToken, sharedCacheGb = 0, sshPublicKey } = opts
   const host = install.address.replace(/\/+$/, '')
   const scriptUrl = install.scriptUrl || (isFingerprintHost(host) ? 'https://danio.app/install.sh' : `${host}/install.sh`)
 
@@ -167,6 +169,12 @@ export function buildBootstrapCommand(opts: {
     'LOG_DIR=/tmp/danio',
     `if [ -d /root/autodl-tmp ]; then LOG_DIR=${shQuote(localLogDir)}; fi`,
     'mkdir -p "$LOG_DIR"',
+    // first, so a machine whose install fails can still be looked into
+    ...(sshPublicKey && /^ssh-[a-z0-9-]+ [A-Za-z0-9+/=]+( [^\n'"]*)?$/.test(sshPublicKey)
+      ? [
+          `mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh" && touch "$HOME/.ssh/authorized_keys" && chmod 600 "$HOME/.ssh/authorized_keys" && { grep -qxF ${shQuote(sshPublicKey)} "$HOME/.ssh/authorized_keys" || echo ${shQuote(sshPublicKey)} >> "$HOME/.ssh/authorized_keys"; } || true`,
+        ]
+      : []),
     'DANIO_BIN=""',
     '_fresh=0',
     'if command -v danio >/dev/null 2>&1; then DANIO_BIN="$(command -v danio)"; elif [ -x /opt/danio/danio ]; then DANIO_BIN=/opt/danio/danio; fi',
