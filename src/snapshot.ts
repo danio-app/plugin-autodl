@@ -272,9 +272,81 @@ export function estimateJobChunks(summary?: JobSummary | null): number | null {
   return 1
 }
 
+/** What a host from 0.1.2-rc.16 on says in its task list of a queued or rendering task's chunks. */
+interface JobWork {
+  pending: number
+  pinned?: Record<string, number>
+  running?: Record<string, number>
+  again: number
+  rerendering: number
+}
+
+interface ChunkDemand {
+  /** Some chunks wait, render or render again, ours or not: the task is split into chunks. */
+  split: boolean
+  /** Waiting chunks our machines can take. */
+  pending: number
+  /** Chunks our machines render now. */
+  running: number
+  /** Chunks the frames chosen to render again will make. */
+  again: number
+  /** Frames chosen to render again. */
+  rerendering: number
+}
+
+function isCount(n: unknown): n is number {
+  return typeof n === 'number' && Number.isFinite(n) && n >= 0
+}
+
+/** The list's own counts; undefined when the host doesn't give them (older) or they aren't what they should be. */
+function demandFromWork(summary: JobSummary | undefined, managed: Set<string>): ChunkDemand | undefined {
+  const work = (summary as { work?: JobWork } | undefined)?.work
+  if (!work || !isCount(work.pending) || !isCount(work.again) || !isCount(work.rerendering)) return undefined
+  const pinned = Object.entries(work.pinned ?? {})
+  const running = Object.entries(work.running ?? {})
+  if (![...pinned, ...running].every(([, n]) => isCount(n))) return undefined
+  const sum = (of: [string, number][], ours: boolean) =>
+    of.reduce((total, [device, n]) => managed.has(device) === ours ? total + n : total, 0)
+  return {
+    split: work.pending > 0 || work.again > 0 || running.some(([, n]) => n > 0),
+    pending: Math.max(0, work.pending - sum(pinned, false)),
+    running: sum(running, true),
+    again: work.again,
+    rerendering: work.rerendering,
+  }
+}
+
+function demandFromDetail(detail: JobDetail | undefined, chunkSize: number, managed: Set<string>): ChunkDemand {
+  const out: ChunkDemand = {
+    split: false,
+    pending: 0,
+    running: 0,
+    again: 0,
+    rerendering: Math.max(0, Number((detail as { rerendering?: number } | undefined)?.rerendering ?? 0)),
+  }
+  for (const ch of Array.isArray(detail?.chunks) ? detail.chunks : []) {
+    if (!ch || ch.superseded) continue
+    const stale = Number(ch.stale ?? 0)
+    if (ch.state === 'pending') {
+      out.split = true
+      if (!(ch.pinned && ch.assignee && !managed.has(ch.assignee))) out.pending++
+    }
+    else if (ch.state === 'running') {
+      out.split = true
+      if (ch.assignee && managed.has(ch.assignee)) out.running++
+    }
+    else if (ch.state === 'done' && stale > 0) {
+      out.split = true
+      out.again += chunkSize > 0 ? Math.ceil(stale / chunkSize) : 1
+    }
+  }
+  return out
+}
+
 /**
  * Compute how many AutoDL workers can usefully work on the active queue right now.
- * Counts claimable pending chunks plus chunks already running on AutoDL devices;
+ * Counts claimable pending chunks plus chunks already running on AutoDL devices, from the task
+ * list when the host says them there, else from each active task's details (older hosts);
  * falls back to estimateJobChunks() for queued jobs not yet split into chunks.
  * Returns undefined when demand cannot be determined (fail safe to maxReplicas).
  */
@@ -312,54 +384,37 @@ export async function inspectQueueDemand(
       return totalDemand
     }
 
-    let detail: JobDetail | undefined
-    if (entry.id) {
-      detail = cache.get(entry.id)
-      if (!detail) {
-        try {
-          detail = await api.get<JobDetail>(`/api/v1/jobs/${encodeURIComponent(entry.id)}`)
-          if (detail) cache.set(entry.id, detail)
-        }
-        catch {
-          detail = undefined
-          pendingUnknown = true
+    const chunkSize = Number(entry.summary?.job?.settings?.chunkSize ?? 0)
+    let work = demandFromWork(entry.summary, managedSet)
+    if (!work) {
+      let detail: JobDetail | undefined
+      if (entry.id) {
+        detail = cache.get(entry.id)
+        if (!detail) {
+          try {
+            detail = await api.get<JobDetail>(`/api/v1/jobs/${encodeURIComponent(entry.id)}`)
+            if (detail) cache.set(entry.id, detail)
+          }
+          catch {
+            detail = undefined
+            pendingUnknown = true
+          }
         }
       }
+      work = demandFromDetail(detail, chunkSize, managedSet)
     }
 
-    const liveChunks = Array.isArray(detail?.chunks)
-      ? detail.chunks.filter(c => c && !c.superseded)
-      : []
-    const activeChunks = liveChunks.filter(c => c.state === 'pending' || c.state === 'running')
-    const staleDoneChunks = liveChunks.filter(c => c.state === 'done' && Number(c.stale ?? 0) > 0)
-    const chunkSize = Number(entry.summary?.job?.settings?.chunkSize ?? 0)
-    const staleDemand = staleDoneChunks.reduce((sum, c) => {
-      const staleFrames = Number(c.stale ?? 0)
-      return sum + (chunkSize > 0 && staleFrames > 0 ? Math.ceil(staleFrames / chunkSize) : 1)
-    }, 0)
-
-    if (activeChunks.length > 0 || staleDemand > 0) {
-      for (const ch of activeChunks) {
-        if (ch.state === 'pending') {
-          if (ch.pinned && ch.assignee && !managedSet.has(ch.assignee)) continue
-          totalDemand++
-          pendingWork++
-        }
-        else if (ch.state === 'running') {
-          if (ch.assignee && managedSet.has(ch.assignee)) totalDemand++
-        }
-      }
-      totalDemand += staleDemand
-      pendingWork += staleDemand
+    if (work.split) {
+      totalDemand += work.pending + work.running + work.again
+      pendingWork += work.pending + work.again
       continue
     }
 
     // No pending/running/stale chunks yet: either a newly queued job, a Version 2+ job whose
     // prior version's 'done' chunks are still present until the first device claims work,
     // or a job waiting to stitch (including a stitch-failed job resumed back to 'queued').
-    const detailRerendering = Math.max(0, Number((detail as { rerendering?: number } | undefined)?.rerendering ?? 0))
-    const est = detailRerendering > 0
-      ? Math.max(1, chunkSize > 0 ? Math.ceil(detailRerendering / chunkSize) : 1)
+    const est = work.rerendering > 0
+      ? Math.max(1, chunkSize > 0 ? Math.ceil(work.rerendering / chunkSize) : 1)
       : estimateJobChunks(entry.summary)
     if (est === null) {
       queue.pendingWork = undefined
