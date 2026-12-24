@@ -142,6 +142,8 @@ export interface CloudInventory {
   replacedRunningReplicas: number
   /** Retiring deployments confirmed at 0: to delete. */
   stoppedRetiringDeps: AutoDLDeployment[]
+  /** Opened by hand (开机…) and stopped for good: at 0, every container known to be stopped. */
+  stoppedManualDeps: AutoDLDeployment[]
   missingDeps: string[]
   /** Owned deployments whose non-stopped status/missing replica_num/container read failure could not confirm stopped. */
   uncertainDepIds: string[]
@@ -563,6 +565,19 @@ export function isElasticContainerActive(status?: string): boolean {
 }
 
 /**
+ * How many machines of the main deployment AutoDL has yet to find: asked
+ * for, with no container on a machine (one still scheduling has none).
+ * 0 when the deployment or its containers aren't known.
+ */
+export function waitingForMachines(inventory: CloudInventory): number {
+  const dep = inventory.mainDep
+  const containers = dep && inventory.elasticContainersByDep[dep.uuid]
+  if (!dep || !containers || String(dep.status ?? '').toLowerCase() === 'stopped') return 0
+  const placed = containers.filter(c => !['scheduling', 'released'].includes(String(c.status ?? '').toLowerCase())).length
+  return Math.max(0, Number(dep.replica_num ?? 0) - placed)
+}
+
+/**
  * Pure single-source-of-truth inventory summarizer used by reconcile, drainAll,
  * pruneMissing, and status view rendering.
  */
@@ -659,6 +674,7 @@ export function summarizeCloudInventory(
   const retiringSet = new Set(Array.isArray(state.retiringDeployments) ? state.retiringDeployments : [])
   const runningRetiringDeps: AutoDLDeployment[] = []
   const stoppedRetiringDeps: AutoDLDeployment[] = []
+  const stoppedManualDeps: AutoDLDeployment[] = []
   let retiringRunningReplicas = 0
   const replacedSet = new Set(Array.isArray(state.replacedDeployments) ? state.replacedDeployments : [])
   const runningReplacedDeps: AutoDLDeployment[] = []
@@ -683,6 +699,10 @@ export function summarizeCloudInventory(
     }
     else if (retiringSet.has(ex.uuid)) {
       stoppedRetiringDeps.push(ex)
+    }
+    else if ((String(ex.status ?? '').toLowerCase() === 'stopped' || ex.replica_num === 0)
+      && containersByDep[ex.uuid]?.every(c => ['stopped', 'shutdown', 'released'].includes(String(c.status ?? '').toLowerCase()))) {
+      stoppedManualDeps.push(ex)
     }
   }
 
@@ -721,6 +741,7 @@ export function summarizeCloudInventory(
     runningReplacedDeps,
     replacedRunningReplicas,
     stoppedRetiringDeps,
+    stoppedManualDeps,
     missingDeps,
     uncertainDepIds,
     elasticContainersByDep: containersByDep,

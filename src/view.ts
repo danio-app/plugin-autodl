@@ -182,7 +182,7 @@ export function extractService6006Url(inst?: {
   return ''
 }
 
-function lookupStock(stock: Record<string, GpuStockEntry> | null | undefined, names: string[]): GpuStockEntry | null {
+export function lookupStock(stock: Record<string, GpuStockEntry> | null | undefined, names: string[]): GpuStockEntry | null {
   if (!stock || !names.length) return null
   const lowerMap = new Map<string, GpuStockEntry>()
   for (const [k, v] of Object.entries(stock)) {
@@ -403,6 +403,12 @@ export interface ElasticContainerView extends AutoDLContainer {
   _deploymentName?: string
 }
 
+/** Machines AutoDL has yet to find, and the stock of the wanted GPUs where it looks. */
+export interface StockWait {
+  waiting: number
+  regions: { region: string, idle: number, total: number }[]
+}
+
 export function renderStatusView(opts: {
   cfg: ParsedConfig
   state: PluginStateData
@@ -416,6 +422,7 @@ export function renderStatusView(opts: {
   tokenDiag: TokenDiagnostic
   webInfo: { token: string, source: 'custom' | 'generated' | 'disabled' }
   elasticContainers: ElasticContainerView[]
+  stockWait?: StockWait | null
   nowMs: number
 }): StatusView {
   const {
@@ -431,6 +438,7 @@ export function renderStatusView(opts: {
     tokenDiag,
     webInfo,
     elasticContainers,
+    stockWait,
     nowMs,
   } = opts
 
@@ -518,6 +526,18 @@ export function renderStatusView(opts: {
       pin: 'balance',
       title: `AutoDL 余额偏低（￥${yuan(balance.assets)}）`,
       body: '余额不足可能导致开机失败或运行中的实例被欠费关机，建议及时充值。',
+    })
+  }
+  // enough cards idle: they are on their way, nothing to say
+  if (stockWait && stockWait.regions.reduce((n, r) => n + r.idle, 0) < stockWait.waiting * cfg.gpuPerContainer) {
+    const left = stockWait.regions
+      .map(r => `${DATA_CENTER_LABELS[r.region] || r.region}余 ${r.idle}/${r.total} 张`)
+      .join('，')
+    notices.push({
+      color: 'warning',
+      pin: 'stock',
+      title: `AutoDL ${cfg.gpuNames.join('、')} 缺货，还差 ${stockWait.waiting} 台`,
+      body: `${left}。有货会自动补上；急用可在设置里加备选显卡或备选地区。`,
     })
   }
   if (pendingPacks.count > 0) {

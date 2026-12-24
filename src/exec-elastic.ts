@@ -100,19 +100,6 @@ export async function executeElastic(opts: {
   // when it is drained, shut down for idleness or set to 0
   const stopRetiringToo = stopExtrasToo || decisionReason === 'manual-zero'
 
-  // a retiring deployment at 0 has done its part: deleted, no longer tracked
-  for (const old of autodl.deleteDeployment ? inventory.stoppedRetiringDeps : []) {
-    try {
-      await autodl.deleteDeployment?.(old.uuid)
-    }
-    catch (err) {
-      ctx.log.warn(`删除旧版本弹性部署 (${old.uuid}) 失败，下次再试：${err instanceof Error ? err.message : String(err)}`)
-      continue
-    }
-    state.extraDeployments = (state.extraDeployments ?? []).filter(id => id !== old.uuid)
-    state.retiringDeployments = (state.retiringDeployments ?? []).filter(id => id !== old.uuid)
-    ctx.log(`旧弹性部署 (${old.uuid}) 已停到 0 台，已删除`)
-  }
   // no longer among the extras (removed by hand, gone from the cloud)
   if (state.retiringDeployments) {
     const extras = new Set(state.extraDeployments ?? [])
@@ -897,6 +884,38 @@ export async function executeAutoBlacklistUnhealthy(opts: {
     ctx.notify('AutoDL 已重建卡死容器', `已自动销毁重建 ${replacedNow} 台长时间未接入 danio 的弹性容器`)
   }
   return { blacklisted: blacklistedNow, replaced: replacedNow }
+}
+
+/**
+ * A deployment besides the main one at 0 has done its part, a retiring one
+ * or one opened by hand (开机…): deleted, or it stays in AutoDL's console
+ * as an empty shell for ever. A failure is tried again the next round.
+ */
+export async function deleteStoppedDeployments(opts: {
+  ctx: PluginContext<AutoDLSettings>
+  autodl: AutoDLClientLike
+  state: PluginStateData
+  inventory: CloudInventory
+}): Promise<number> {
+  const { ctx, autodl, state, inventory } = opts
+  if (!autodl.deleteDeployment) return 0
+  let deleted = 0
+  for (const [label, deps] of [['旧', inventory.stoppedRetiringDeps], ['手动开机的', inventory.stoppedManualDeps]] as const) {
+    for (const dep of deps) {
+      try {
+        await autodl.deleteDeployment(dep.uuid)
+      }
+      catch (err) {
+        ctx.log.warn(`删除${label}弹性部署 (${dep.uuid}) 失败，下次再试：${err instanceof Error ? err.message : String(err)}`)
+        continue
+      }
+      state.extraDeployments = (state.extraDeployments ?? []).filter(id => id !== dep.uuid)
+      state.retiringDeployments = state.retiringDeployments?.filter(id => id !== dep.uuid)
+      ctx.log(`${label}弹性部署 (${dep.uuid}) 已停到 0 台，已删除`)
+      deleted++
+    }
+  }
+  return deleted
 }
 
 /**

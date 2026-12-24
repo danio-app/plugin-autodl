@@ -17,7 +17,7 @@ import {
   executeUnlockPending,
 } from './exec-actions.ts'
 import { isAllStoppedOnCloud, restorePluginPausedDevices } from './exec-common.ts'
-import { executeAutoBlacklistUnhealthy, executeBlacklistContainer, executeElastic, retireReplaced } from './exec-elastic.ts'
+import { deleteStoppedDeployments, executeAutoBlacklistUnhealthy, executeBlacklistContainer, executeElastic, retireReplaced } from './exec-elastic.ts'
 import { executePro, releaseStoppedProIfOptedIn } from './exec-pro.ts'
 import { computeDesired } from './planner.ts'
 import { generateSshKey } from './sshkey.ts'
@@ -29,6 +29,8 @@ import {
   inspectQueueDemand,
   inspectTokenDiagnostic,
   resolveTokenInstall,
+  waitingForMachines,
+  type CloudInventory,
   type ManagedDevices,
   type PendingFramePacks,
   type QueueSnapshot,
@@ -45,7 +47,7 @@ import {
   saveState,
   type PluginStateData,
 } from './state.ts'
-import { buildDynamicLaunchForm, ELASTIC_REGIONS, mergeRegionStocks, renderStatusView, type ActionFormResult, type ElasticContainerView } from './view.ts'
+import { buildDynamicLaunchForm, ELASTIC_REGIONS, lookupStock, mergeRegionStocks, renderStatusView, type ActionFormResult, type ElasticContainerView, type StockWait } from './view.ts'
 
 export { computeDesired, type ScaleDecision } from './planner.ts'
 export { deviceRenderState, hasPendingRender, setDevicesRender, verifyStopSafe, type StopSafetyResult } from './safety.ts'
@@ -189,6 +191,19 @@ export function createReconciler({ ctx, cfg, autodl, now = () => Date.now() }: R
     return mergeRegionStocks(map)
   }
 
+  // The stock where the main deployment looks for machines, asked only when
+  // it waits for some; null when any region's isn't known.
+  async function stockForWaiting(state: PluginStateData, inventory: CloudInventory): Promise<StockWait | null> {
+    const waiting = state.draining ? 0 : waitingForMachines(inventory)
+    if (waiting === 0) return null
+    const regions: StockWait['regions'] = []
+    for (const [i, stock] of (await Promise.all(cfg.dcList.map(r => fetchRegionStock(r)))).entries()) {
+      if (!stock || Object.keys(stock).length === 0) return null
+      regions.push({ region: cfg.dcList[i]!, ...(lookupStock(stock, cfg.gpuNames) ?? { idle: 0, total: 0 }) })
+    }
+    return { waiting, regions }
+  }
+
   function pushStatus(view: StatusView): void {
     if (typeof ctx.status === 'function') {
       try { ctx.status(view) }
@@ -246,6 +261,7 @@ export function createReconciler({ ctx, cfg, autodl, now = () => Date.now() }: R
       tokenDiag,
       webInfo,
       elasticContainers,
+      stockWait: await stockForWaiting(state, inventory),
       nowMs: now(),
     })
     pushStatus(view)
@@ -262,6 +278,11 @@ export function createReconciler({ ctx, cfg, autodl, now = () => Date.now() }: R
       let queue = await inspectQueue(ctx.api)
 
       if (state.paused && !state.draining) {
+        // machines are still opened and stopped by hand meanwhile
+        if (state.extraDeployments?.length) {
+          const inventory = await fetchCloudInventory(autodl, state, { pro: false, elastic: true, failSoft: true })
+          if (await deleteStoppedDeployments({ ctx, autodl, state, inventory }) > 0) await saveReconcileState(ctx, state, beforeState)
+        }
         await buildView()
         return { action: 'paused', trigger, queue }
       }
@@ -289,6 +310,7 @@ export function createReconciler({ ctx, cfg, autodl, now = () => Date.now() }: R
         const inventory = await fetchCloudInventory(autodl, state, { pro: hasPro, elastic: hasElastic, failSoft: false })
         await reportGoneDevices({ ctx, state, inventory, devices, now: now() })
         const allStoppedOnCloud = isAllStoppedOnCloud(inventory)
+        await deleteStoppedDeployments({ ctx, autodl, state, inventory })
 
         if (allStoppedOnCloud) {
           // Run opt-in release for shutdown Pro instances (guarded by busy & frame-pack checks)
@@ -362,6 +384,8 @@ export function createReconciler({ ctx, cfg, autodl, now = () => Date.now() }: R
         pendingPacks = await readDemand()
         prefetched = { queue, devices, pendingPacks }
       }
+
+      await deleteStoppedDeployments({ ctx, autodl, state, inventory })
 
       if (hasElastic && cfg.autoBlacklistUnhealthy) {
         await executeAutoBlacklistUnhealthy({ ctx, cfg, autodl, state, inventory, devices, now })
