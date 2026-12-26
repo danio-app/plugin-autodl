@@ -45,11 +45,16 @@ export interface PluginStateData {
   retiringDeployments?: string[]
   /**
    * Retiring deployments replaced because the GPU, region, image, price or
-   * host changed: their machines take no new chunks, each goes once done
-   * with the one in hand (retireReplaced), and they count for nothing
-   * wanted: the new deployment opens what is wanted at once.
+   * host changed: the new deployment opens what is wanted at once, they
+   * count for nothing of it. Their machines go on until its own are there,
+   * one for one, then go once done with the chunk in hand (retireReplaced).
    */
   replacedDeployments?: string[]
+  /**
+   * The main deployment's stopped containers seen while it was at 0:
+   * AutoDL goes on listing them, but they hold none of its slots.
+   */
+  freedContainers?: string[]
   templateHash?: string
   /** computeRebuildHash of the deployment's template: what needs a new deployment when changed. */
   templateRebuildHash?: string

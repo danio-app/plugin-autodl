@@ -631,21 +631,22 @@ export function summarizeCloudInventory(
   const seenDep = new Set(managedDeps.map(d => d.uuid))
   const missingDeps = depListOk ? trackedDepIds.filter(id => !seenDep.has(id)) : []
 
+  const freed = new Set(state.freedContainers ?? [])
   const evalDep = (d?: AutoDLDeployment) => {
     if (!d) return { effective: 0, uncertain: false, dead: 0 }
     const containers = containersByDep[d.uuid] ?? []
     const activeContainers = containers.filter(c => isElasticContainerActive(c.status)).length
-    // stopped by AutoDL (out of credit) and not released: they keep their
-    // replica slots, rendering nothing
-    const dead = containers.filter(c => {
-      const s = String(c.status ?? '').toLowerCase()
-      return s === 'stopped' || s === 'shutdown'
-    }).length
     const isStoppedStatus = String(d.status ?? '').toLowerCase() === 'stopped'
     const declaredNum = (typeof d.replica_num === 'number' && Number.isFinite(d.replica_num))
       ? Math.max(0, d.replica_num)
       : undefined
     const declaredReplicas = isStoppedStatus ? 0 : (declaredNum ?? 0)
+    // stopped by AutoDL (out of credit) and not released: they keep their
+    // replica slots, rendering nothing. Not those of before it was last at
+    // 0, listed on: none of the slots asked for since are theirs.
+    const dead = declaredReplicas === 0
+      ? 0
+      : containers.filter(c => ['stopped', 'shutdown'].includes(String(c.status ?? '').toLowerCase()) && !freed.has(c.uuid)).length
     // If container check failed, or deployment claims non-stopped with omitted replica_num and no verified 0 containers, treat as uncertain.
     const containerFailed = failedContainerSet.has(d.uuid)
     const hasContainerList = Object.prototype.hasOwnProperty.call(containersByDep, d.uuid)

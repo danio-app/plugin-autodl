@@ -185,5 +185,12 @@ describe('machines stopped or released are told to danio', () => {
     // the dead container's slot is no machine
     expect(inv.mainReplicas).toBe(1)
     expect(inv.mainDeadSlots).toBe(1)
+    // at 0 it holds none, nor of those asked for since, though still listed
+    const at = (replica_num: number, more: any = {}) => summarizeCloudInventory({ ...state, ...more }, {
+      proList: [], depList: [{ uuid: 'dep-1', status: 'running', replica_num } as any],
+      elasticContainersByDep: { 'dep-1': [{ uuid: 'c-dead-0001', status: 'shutdown' }] },
+    })
+    expect(at(0).mainDeadSlots).toBe(0)
+    expect(at(2, { freedContainers: ['c-dead-0001'] })).toMatchObject({ mainDeadSlots: 0, mainReplicas: 2 })
   })
 })

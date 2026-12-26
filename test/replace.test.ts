@@ -5,9 +5,10 @@ import { parseConfig, type AutoDLSettings } from '../src/config.ts'
 import { createReconciler } from '../src/scaler.ts'
 
 // The GPU (here the price) changed while chunks wait: the old deployment
-// doesn't keep the new kind waiting until it is at 0. Its machines take
-// no new chunks, the idle one goes at once, the busy one when done with
-// its chunk; the machines wanted come from a new deployment right away.
+// doesn't keep the new kind waiting until it is at 0: the machines wanted
+// come from a new deployment right away. The old ones go on while it has
+// none (out of stock, starting), then go one for one: the idle one at
+// once, the busy one when done with its chunk.
 test('a changed GPU or price replaces the deployment at once while chunks wait', async () => {
   const calls: string[] = []
   const deps: AutoDLDeployment[] = []
@@ -103,7 +104,22 @@ test('a changed GPU or price replaces the deployment at once while chunks wait',
   expect(calls).toEqual(['create-dep new1 2', 'create-dep new2 2'])
   expect(await ctx.state.get('autodl.v2')).toMatchObject({ deploymentUuid: 'new2', replacedDeployments: ['new1'] })
 
-  // next round: the old machines take no new chunks; the idle one goes
+  // none of the new kind yet: the old machines go on
+  await run({ maxPriceYuan: 12 })
+  expect(devices.map(d => d.settings.render)).toEqual([true, true])
+  expect(calls.length).toBe(2)
+
+  // one of them there: the idle old one goes, the busy one goes on
+  live.new2 = ['new2-container-c3']
+  devices.push({ id: 'd3', name: 'autodl-3', hostname: 'new2-container-c3', online: true, tokenId: 'tok-1', working: null, settings: { render: true } })
+  await run({ maxPriceYuan: 12 })
+  expect(calls).toContain('stop-container new1-container-b2')
+  expect(devices.find(d => d.id === 'd1')?.settings.render).toBe(true)
+  expect(devices.find(d => d.id === 'd3')?.settings.render).toBe(true)
+
+  // both there: the last old one takes no new chunks
+  live.new2.push('new2-container-d4')
+  devices.push({ id: 'd4', name: 'autodl-4', hostname: 'new2-container-d4', online: true, tokenId: 'tok-1', working: null, settings: { render: true } })
   await run({ maxPriceYuan: 12 })
   expect(devices.find(d => d.id === 'd1')?.settings.render).toBe(false)
   expect(calls).toContain('stop-container new1-container-b2')
@@ -119,4 +135,40 @@ test('a changed GPU or price replaces the deployment at once while chunks wait',
   const st = await ctx.state.get<{ replacedDeployments?: string[], retiringDeployments?: string[] }>('autodl.v2')
   expect(st?.replacedDeployments).toBeUndefined()
   expect(st?.retiringDeployments).toBeUndefined()
+})
+
+// Scaled to 0 for want of work, its stopped containers stay listed: when
+// work comes back it opens again, not "to 0 first" round after round.
+test('a deployment at 0 opens again though its stopped containers are still listed', async () => {
+  const calls: string[] = []
+  const dep: AutoDLDeployment = { uuid: 'dep1', status: 'running', replica_num: 0 }
+  const ctx = createMockContext<AutoDLSettings>({
+    state: { 'autodl.v2': { tokenId: 'tok-1', tokenName: 'autodl', proInstances: [], deploymentUuid: 'dep1' } },
+    api: {
+      get: async (p) => {
+        if (p === '/api/v1/tokens') return [{ id: 'tok-1', name: 'autodl', kind: 'device', access: 'viewer', multi: true, kept: true, revoked: false }]
+        if (p === '/api/v1/tokens/tok-1/install') {
+          return { token: { id: 'tok-1', name: 'autodl' }, secret: 'dnt1.ws.tok', install: [{ address: 'https://studio.example', linux: 'curl -fsSL https://studio.example/install.sh | sh -s -- -e https://studio.example -t dnt1.ws.tok' }] }
+        }
+        if (p.startsWith('/api/v1/jobs?')) return { items: [] }
+        if (p === '/api/v1/devices') return []
+        throw new Error(`404 ${p}`)
+      },
+    },
+  })
+  const autodl = {
+    getBalance: async () => ({ assets: 100_000 }),
+    listProInstances: async () => [],
+    listDeployments: async () => [dep],
+    createDeployment: async () => { calls.push('create'); return 'dep2' },
+    deleteDeployment: async () => { calls.push('delete') },
+    setDeploymentReplicas: async (_: string, n: number) => { calls.push(`scale ${n}`); dep.replica_num = n },
+    listDeploymentContainers: async () => ['dep1-c1', 'dep1-c2'].map(uuid => ({ uuid, status: 'shutdown' })),
+  } as unknown as AutoDLClientLike
+  const run = () => createReconciler({ ctx, autodl, cfg: parseConfig({ autodlToken: 't', backend: 'elastic', autoScale: false, manualReplicas: 2, idleShutdownMinutes: 0, exposeWeb6006: false }) }).runOnce('timer')
+  await run()
+  expect(calls).toEqual(['scale 2'])
+  // before the new containers are listed: left as it is
+  await run()
+  expect(calls).toEqual(['scale 2'])
 })

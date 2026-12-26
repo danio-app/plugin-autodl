@@ -9,7 +9,7 @@ import { AUTODL_WEB_PORT, buildBootstrapCommand, type ParsedInstallCommand } fro
 import { resolveGpuPreset, type AutoDLSettings, type ParsedConfig } from './config.ts'
 import { setDevicesRender, verifyStopSafe } from './safety.ts'
 import { sshKeyTag } from './sshkey.ts'
-import { deviceMatchesCloudId, type CloudInventory, type ManagedDevices, type PendingFramePacks, type QueueSnapshot, type TokenPlan } from './snapshot.ts'
+import { isElasticContainerActive, deviceMatchesCloudId, type CloudInventory, type ManagedDevices, type PendingFramePacks, type QueueSnapshot, type TokenPlan } from './snapshot.ts'
 import { executeWithCreateIntent, pendingOpsForBackend, saveState, type ContainerFailTrack, type PluginStateData } from './state.ts'
 import { canStopSomeIdleOnDrain, DRAIN_RETRY_COOLDOWN_MS, effectiveMaxPriceYuan, recordPluginPaused, restorePluginPausedDevices, stopDrainedIdleTargets } from './exec-common.ts'
 
@@ -112,6 +112,16 @@ export async function executeElastic(opts: {
     if (!state.replacedDeployments.length) state.replacedDeployments = undefined
   }
 
+  // at 0 the stopped containers hold no slot any more; one started again
+  // (reuse_container) holds one when it stops next
+  const listed = dep && inventory.elasticContainersByDep[dep.uuid]
+  if (dep && listed) {
+    const stopped = listed.filter(c => c.uuid && !isElasticContainerActive(c.status)).map(c => c.uuid)
+    const was = new Set(state.freedContainers ?? [])
+    const freed = dep.replica_num === 0 ? stopped : stopped.filter(id => was.has(id))
+    state.freedContainers = freed.length ? freed : undefined
+  }
+
   const templateHash = tokenPlan ? computeTemplateHash(cfg, tokenPlan.install, webToken, state.sshKey?.public) : (state.templateHash ?? '')
   let isStopped = !dep || dep.status === 'stopped'
   let currentReplicas = inventory.mainReplicas
@@ -158,9 +168,8 @@ export async function executeElastic(opts: {
   // The GPU, region, image, price, host or token changed with machines
   // running: the deployment can't be changed in place. It is replaced now,
   // not when at 0 (its machines would go on taking chunks, the new kind
-  // never starting): its machines take no new chunks, each goes once done
-  // with the one in hand (retireReplaced); those wanted come from a new
-  // deployment at once. Only while chunks wait for a machine: with none
+  // never starting): those wanted come from a new deployment at once, and
+  // its machines go as the new ones come (retireReplaced). Only while chunks wait for a machine: with none
   // waiting the old ones go idle by themselves, and it is rebuilt at 0.
   if (dep && tokenPlan && mustRebuild && !isStopped && !inventory.mainDepUncertain && currentReplicas > 0 && desired > 0 && (queue.pendingWork ?? 0) > 0) {
     const old = dep.uuid
@@ -172,7 +181,7 @@ export async function executeElastic(opts: {
     state.templateRebuildHash = undefined
     state.templateWaitSince = undefined
     await saveState(ctx, state)
-    ctx.log(`GPU/地区/镜像/价格/主机地址/令牌变了：旧弹性部署 (${old}) 的 ${currentReplicas} 台不再领新段，手上这段渲完就关机；按新配置马上开 ${desired} 台`)
+    ctx.log(`GPU/地区/镜像/价格/主机地址/令牌变了：旧弹性部署 (${old}) 的 ${currentReplicas} 台先继续渲染，按新配置马上开 ${desired} 台，新机器连上一台换下一台`)
     dep = undefined
     isStopped = true
     currentReplicas = 0
@@ -423,17 +432,18 @@ export async function executeElastic(opts: {
       ? new Set(state.pluginPausedDeviceIds ?? [])
       : null
     // those of a replaced deployment stay off: they are going
-    const going = new Set(devicesOfDeps(inventory, devices, inventory.runningReplacedDeps.map(d => d.uuid)).map(d => d.id))
+    const kept = replacedKept({ state, inventory, devices, queue })
+    const going = new Set(devicesOfDeps(inventory, devices, inventory.runningReplacedDeps.map(d => d.uuid)).filter(d => !kept.devices.has(d.id)).map(d => d.id))
     const toEnable = (pausedForTail ? devices.online.filter(d => !pausedForTail.has(d.id)) : devices.online).filter(d => !going.has(d.id))
     if (toEnable.length > 0) await setDevicesRender(ctx, toEnable, true)
     if (!pausedForTail) state.pluginPausedDeviceIds = undefined
   }
-  // its containers all stopped by AutoDL (out of credit) while their slots
+  // its containers all stopped (by AutoDL, out of credit) while their slots
   // stay: setting the replicas again starts none. To 0 first; the next
   // round opens them again as for a deployment at 0.
   if (dep && !isStopped && currentReplicas === 0 && inventory.mainDeadSlots > 0 && desired > 0) {
     await autodl.setDeploymentReplicas(dep.uuid, 0)
-    ctx.log(`弹性部署 (${dep.uuid}) 的 ${inventory.mainDeadSlots} 台容器已被 AutoDL 关机（如欠费），先缩到 0，下一轮按需重开 ${desired} 台`)
+    ctx.log(`弹性部署 (${dep.uuid}) 的 ${inventory.mainDeadSlots} 台容器都已关机、还占着名额，先缩到 0，下一轮按需重开 ${desired} 台`)
     return { changed: true, currentReplicas: 0, totalRunningReplicas, action: 'scaled-down' }
   }
   if (desired === currentReplicas && dep && !isStopped) {
@@ -942,9 +952,14 @@ export async function retireReplaced(opts: {
   if (!deps.length) return { stopped: 0, zeroed: 0 }
   const nowMs = now()
   const ofDep = (uuid: string) => devicesOfDeps(inventory, devices, [uuid])
-  await setDevicesRender(ctx, deps.flatMap(dep => ofDep(dep.uuid)).filter(d => d.online), false)
+  const kept = replacedKept({ state, inventory, devices, queue })
+  const online = deps.flatMap(dep => ofDep(dep.uuid)).filter(d => d.online)
+  const going = online.filter(d => !kept.devices.has(d.id))
+  await setDevicesRender(ctx, online.filter(d => kept.devices.has(d.id)), true)
+  await setDevicesRender(ctx, going, false)
   const res = await stopDrainedIdleTargets({
-    ctx, autodl, state, inventory, devices, pendingPacks, queue, ownedTokens, nowMs,
+    ctx, autodl, state, inventory, pendingPacks, queue, ownedTokens, nowMs,
+    devices: { ...devices, onlineIdle: devices.onlineIdle.filter(d => !kept.devices.has(d.id)) },
     allowedDepUuids: new Set(deps.map(d => d.uuid)),
     reasonLabel: '换了配置，旧机器渲完手上这段',
   })
@@ -952,6 +967,7 @@ export async function retireReplaced(opts: {
   const busy = new Set(devices.busy.map(d => d.id))
   const uploading = new Set(pendingPacks.packs.map(p => p.device))
   for (const dep of deps) {
+    if (kept.deps.has(dep.uuid)) continue
     const mine = ofDep(dep.uuid)
     if (pendingPacks.incomplete || mine.some(d => busy.has(d.id) || uploading.has(d.id))) continue
     const last = state.drainSentAt?.[dep.uuid]
@@ -968,6 +984,40 @@ export async function retireReplaced(opts: {
     }
   }
   return { stopped: res.stopped, zeroed }
+}
+
+/**
+ * The replaced machines that go on for now: as many as the new deployment
+ * still lacks (none in stock, starting), while chunks wait. Those rendering
+ * first, then online, then starting; one AutoDL hasn't found a machine for
+ * is not kept, nor one danio knows but doesn't hear from.
+ */
+function replacedKept(opts: {
+  state: PluginStateData
+  inventory: CloudInventory
+  devices: ManagedDevices
+  queue: QueueSnapshot
+}): { devices: Set<string>, deps: Set<string> } {
+  const { state, inventory, devices, queue } = opts
+  const kept = { devices: new Set<string>(), deps: new Set<string>() }
+  if (!((queue.pendingWork ?? 0) > 0)) return kept
+  const main = inventory.mainDep
+  const here = main ? devicesOfDeps(inventory, devices, [main.uuid]).filter(d => d.online).length : 0
+  const lacks = Math.max(0, Number(main?.replica_num ?? state.lastDesired ?? 0) - here)
+  const busy = new Set(devices.busy.map(d => d.id))
+  const machines = inventory.runningReplacedDeps.flatMap(dep => (inventory.elasticContainersByDep[dep.uuid] ?? [])
+    .filter(c => c.uuid && isElasticContainerActive(c.status) && String(c.status ?? '').toLowerCase() !== 'scheduling')
+    .map((c) => {
+      const d = devices.all.find(x => deviceMatchesCloudId(x, c.uuid))
+      return { dep: dep.uuid, id: d?.id, rank: !d ? 2 : !d.online ? 3 : busy.has(d.id) ? 0 : 1 }
+    }))
+    .filter(m => m.rank < 3)
+    .sort((a, b) => a.rank - b.rank)
+  for (const m of machines.slice(0, lacks)) {
+    kept.deps.add(m.dep)
+    if (m.id) kept.devices.add(m.id)
+  }
+  return kept
 }
 
 /** The devices on the machines of these deployments. */
